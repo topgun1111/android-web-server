@@ -1,0 +1,9 @@
+.gradle/
+**/build/
+local.properties
+app/src/main/assets/runtime-*.tar.gz
+app/src/main/jniLibs/
+*.jks
+
+__pycache__/
+*.pyc

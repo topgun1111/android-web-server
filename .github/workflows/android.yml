@@ -1,0 +1,84 @@
+name: Android server build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: 'Signed release version (empty runs only the test build)'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - run: bash tools/runtime.sh
+      - run: gradle assembleDebug
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          disable-animations: true
+          script: python3 tools/smoke.py
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_version != ''
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    env:
+      VERSION_NAME: ${{ inputs.release_version }}
+      VERSION_CODE: ${{ github.run_number }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Build signed APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SIGNING_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          SIGNING_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test -n "$KEYSTORE_B64"
+          export SIGNING_FILE="$RUNNER_TEMP/android-release.jks"
+          trap 'rm -f "$SIGNING_FILE"' EXIT
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$SIGNING_FILE"
+          bash tools/runtime.sh
+          gradle assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk android-web-server.apk
+      - name: Publish APK, update manifest and optional delta
+        run: |
+          set -euo pipefail
+          gh release download --pattern android-web-server.apk --output previous.apk || rm -f previous.apk
+          python3 tools/delta.py android-web-server.apk "$VERSION_CODE" --base previous.apk
+          assets=(android-web-server.apk update.json)
+          if [[ -f update.delta.gz ]]; then assets+=(update.delta.gz); fi
+          gh release create "v$VERSION_NAME" "${assets[@]}" --generate-notes --latest

@@ -1,0 +1,33 @@
+plugins { id 'com.android.application' version '8.9.3' }
+
+android {
+    namespace 'dev.localweb.server'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'dev.localweb.server'
+        minSdk 26
+        targetSdk 34
+        versionCode Integer.parseInt(System.getenv('VERSION_CODE') ?: '1')
+        versionName System.getenv('VERSION_NAME') ?: '0.1.0'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    packaging { jniLibs { useLegacyPackaging = true } }
+    signingConfigs {
+        release {
+            if (System.getenv('SIGNING_FILE')) {
+                storeFile file(System.getenv('SIGNING_FILE'))
+                storePassword System.getenv('SIGNING_PASSWORD')
+                keyAlias System.getenv('SIGNING_ALIAS')
+                keyPassword System.getenv('SIGNING_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        release { if (System.getenv('SIGNING_FILE')) signingConfig signingConfigs.release }
+    }
+}
+
+dependencies {
+    implementation 'org.apache.commons:commons-compress:1.27.1'
+    implementation 'androidx.core:core:1.15.0'
+}
