@@ -95,6 +95,8 @@ while time.monotonic() < deadline:
         break
     time.sleep(0.5)
 else:
+    print("Shutdown UI:", [n.get("text") for n in screen().iter("node") if n.get("text")])
+    print("Processes:", adb("shell", "ps", "-A", "-o", "PID,PPID,PGID,NAME,ARGS"))
     raise AssertionError("Old PHP listener did not stop")
 subprocess.run(["adb", "shell", "-T",
                 f"run-as {PACKAGE} tee files/runtime-1/router.php >/dev/null"],

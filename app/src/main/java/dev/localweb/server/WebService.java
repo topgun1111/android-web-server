@@ -16,6 +16,7 @@ public final class WebService extends Service {
     static volatile String status = "Sunucu kapalı";
     private static final java.util.concurrent.ExecutorService WORK = java.util.concurrent.Executors.newSingleThreadExecutor();
     private Process process;
+    private int serverGroup;
     private volatile boolean cancelled;
 
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -49,6 +50,10 @@ public final class WebService extends Service {
                     "-b", "/dev", "-b", "/proc", "-b", site.getPath()+":/site",
                     "/usr/bin/php84", "-d", "display_errors=0",
                     "-d", "session.save_path=/tmp/sessions", "-S", "127.0.0.1:" + port, "-t", "/site", "/router.php"));
+            // Start a new session so all forked PHP workers belong to a private group.
+            // The shell reports its real PID before exec; it becomes the group leader.
+            command.addAll(0, Arrays.asList("/system/bin/toybox", "setsid", "/system/bin/sh", "-c",
+                    "printf 'AWS_GROUP=%s\\n' \"$\"; exec \"$@\"", "aws-server"));
             ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
             builder.environment().put("PHP_CLI_SERVER_WORKERS", "4");
             builder.environment().put("PROOT_LOADER", libs + "/libproot-loader.so");
@@ -61,6 +66,15 @@ public final class WebService extends Service {
             try (BufferedReader lines = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
                 String line;
                 while ((line = lines.readLine()) != null) {
+                    if (line.matches("AWS_GROUP=[0-9]+")) {
+                        synchronized (this) {
+                            serverGroup = Integer.parseInt(line.substring("AWS_GROUP=".length()));
+                            if (serverGroup <= 1) throw new IOException("Invalid PHP process group");
+                            if (cancelled) stopGroup();
+                        }
+                        continue;
+                    }
+                    if (cancelled) continue;
                     if (!ready && line.contains("Development Server") && line.contains("started")) {
                         ready = true;
                         status = "Sunucu hazır: http://127.0.0.1:" + port;
@@ -93,6 +107,10 @@ public final class WebService extends Service {
                 Diagnostics.add("Başlatma hatası: " + error.getClass().getSimpleName());
             }
         } finally {
+            synchronized (this) {
+                // Clean up workers even if the parent exits unexpectedly.
+                stopGroup();
+            }
             ready = false;
             port = 0;
             if (cancelled) status = "Sunucu kapalı";
@@ -119,20 +137,24 @@ public final class WebService extends Service {
         Diagnostics.add("Sunucu hizmeti durdu");
         ready = false;
         if (active) status = "Sunucu durduruluyor…";
-        Process stopping = process;
-        if (stopping != null) {
-            // Give PRoot a chance to clean up all PHP workers before escalating.
-            stopping.destroy();
-            new Thread(() -> {
-                try {
-                    if (!stopping.waitFor(3, java.util.concurrent.TimeUnit.SECONDS))
-                        stopping.destroyForcibly();
-                } catch (InterruptedException error) {
-                    stopping.destroyForcibly();
-                    Thread.currentThread().interrupt();
-                }
-            }, "php-stop").start();
-        }
+        // If startup is still reading the group marker, it will stop the group
+        // itself as soon as that marker arrives. Do not kill the tracer alone.
+        stopGroup();
         super.onDestroy();
+    }
+
+    private void stopGroup() {
+        if (serverGroup <= 1) return;
+        int group = serverGroup;
+        serverGroup = 0;
+        try {
+            android.system.Os.kill(-group, android.system.OsConstants.SIGKILL);
+            Diagnostics.add("PHP işlem grubu durduruldu");
+        } catch (android.system.ErrnoException error) {
+            if (error.errno != android.system.OsConstants.ESRCH) {
+                Diagnostics.add("PHP işlem grubu durdurma hatası: " + error.errno);
+                if (process != null) process.destroyForcibly();
+            }
+        }
     }
 }
