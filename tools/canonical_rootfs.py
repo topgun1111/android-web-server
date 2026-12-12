@@ -19,7 +19,7 @@ def normalize(source, destination):
             return 1
         ordered = sorted(members, key=lambda m: (rank(m), m.name))
         emitted = set()
-        with gzip.GzipFile(fileobj=destination, filename="", mtime=0, compresslevel=6) as gz:
+        with gzip.GzipFile(fileobj=destination, filename="", mode="wb", mtime=0, compresslevel=6) as gz:
             with tarfile.open(fileobj=gz, mode="w|", format=tarfile.PAX_FORMAT) as out:
                 pending = ordered
                 while pending:
