@@ -6,7 +6,9 @@ work=$(mktemp -d)
 trap 'sudo rm -rf "$work"' EXIT
 cd "$work"
 curl -fsSL --retry 2 "$release/SHA256SUMS" -o SHA256SUMS
-for abi in arm64-v8a x86_64; do
+if (($# == 0)); then set -- arm64-v8a x86_64; fi
+for abi in "$@"; do
+    case "$abi" in arm64-v8a|x86_64) ;; *) echo "Unknown ABI: $abi" >&2; exit 2 ;; esac
     platform=linux/amd64
     [[ $abi != arm64-v8a ]] || platform=linux/arm64
     apk=homedroid-1.2.2-$abi.apk

@@ -84,8 +84,8 @@ jobs:
           trap 'rm -f "$SIGNING_FILE"' EXIT
           umask 077
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$SIGNING_FILE"
-          bash tools/runtime.sh
-          gradle assembleRelease
+          bash tools/runtime.sh arm64-v8a
+          ANDROID_ABIS=arm64-v8a gradle assembleRelease
           cp app/build/outputs/apk/release/app-release.apk android-web-server.apk
       - name: Publish APK, update manifest and optional delta
         run: |

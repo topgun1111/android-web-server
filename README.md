@@ -1,6 +1,6 @@
 # Android Web Server
 
-Telefonda çalışan, site ZIP dosyası aktarabilen ve PHP 8.4 sunan yerel Android uygulaması. İlk sürüm ARM64 telefonlar ve x86-64 emülatörler içindir. Varsayılan adres `http://127.0.0.1:8080`.
+Telefonda çalışan, site ZIP dosyası aktarabilen ve PHP 8.4 sunan yerel Android uygulaması. Yayımlanan APK ARM64 telefonlar içindir. Test derlemesi x86-64 emülatörleri de destekler. Varsayılan adres `http://127.0.0.1:8080`.
 
 1. Site ZIP dosyasını aktarın.
 2. Başlat’a dokunup siteyi tarayıcıda açın.
