@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import struct
+import os
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -42,20 +43,83 @@ def patch(old, new):
     return buffer.getvalue()
 
 
+def reconstruct(old, delta, expected_size):
+    """Verify AWS1 patches with an independent decoder before publication."""
+    with gzip.GzipFile(fileobj=io.BytesIO(delta)) as inp:
+        magic, size = struct.unpack(">IQ", inp.read(12))
+        if magic != 0x41575331 or size != expected_size or not 0 < size <= 250_000_000:
+            raise ValueError("invalid delta header")
+        result = bytearray()
+        while len(result) < size:
+            opcode, count = struct.unpack(">BI", inp.read(5))
+            if not 0 < count <= size - len(result):
+                raise ValueError("invalid delta length")
+            if opcode == 0:
+                chunk = inp.read(count)
+            elif opcode == 1:
+                offset, = struct.unpack(">Q", inp.read(8))
+                if offset + count > len(old):
+                    raise ValueError("invalid copy offset")
+                chunk = old[offset:offset + count]
+            else:
+                raise ValueError("invalid opcode")
+            if len(chunk) != count:
+                raise ValueError("truncated delta")
+            result.extend(chunk)
+        if inp.read(1):
+            raise ValueError("trailing delta")
+        return bytes(result)
+
+
+def self_test():
+    def apk(code, reverse=False):
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            entries = [("assets/runtime-arm64-v8a.rootfs", shared), ("classes.dex", code)]
+            for name, data in (reversed(entries) if reverse else entries):
+                archive.writestr(name, data)
+        return buffer.getvalue()
+    shared = os.urandom(256 * 1024)
+    old, new = apk(b"old"), apk(b"new code", True)
+    delta = patch(old, new)
+    assert reconstruct(old, delta, len(new)) == new
+    assert len(delta) < len(new) * 0.01
+    try:
+        reconstruct(old, delta[:20], len(new))
+    except (EOFError, ValueError, OSError, struct.error):
+        pass
+    else:
+        raise AssertionError("truncated delta accepted")
+    print("AWS1 delta round-trip and truncation tests passed")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("new", type=Path)
-    parser.add_argument("version_code", type=int)
+    parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("new", type=Path, nargs="?")
+    parser.add_argument("version_code", type=int, nargs="?")
     parser.add_argument("--base", type=Path)
     args = parser.parse_args()
+    if args.self_test:
+        self_test()
+        return
+    if args.new is None or args.version_code is None:
+        parser.error("new APK and version code required")
+    Path("update.delta.gz").unlink(missing_ok=True)
     new = args.new.read_bytes()
     info = {"versionCode": args.version_code, "sha256": hashlib.sha256(new).hexdigest(), "size": len(new)}
     if args.base and args.base.is_file():
         old = args.base.read_bytes()
         delta = patch(old, new)
-        if len(delta) < len(new):
+        if reconstruct(old, delta, len(new)) != new:
+            raise RuntimeError("APK delta round-trip failed")
+        print(f"Delta: {len(delta):,} / {len(new):,} bytes ({len(delta)/len(new):.1%})")
+        # PCShare policy: skip delta when less than 15% is saved.
+        if len(delta) < len(new) * 0.85:
             Path("update.delta.gz").write_bytes(delta)
             info["patch"] = {"baseSha256": hashlib.sha256(old).hexdigest()}
+        else:
+            print("Delta not worthwhile; full APK remains available")
     Path("update.json").write_text(json.dumps(info)+"\n")
 
 

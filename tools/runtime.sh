@@ -5,6 +5,8 @@ release=https://github.com/sudiptacmd/homedroid/releases/download/v1.2.2
 work=$(mktemp -d)
 trap 'sudo rm -rf "$work"' EXIT
 cd "$work"
+python3 "$root/tools/delta.py" --self-test
+python3 "$root/tools/canonical_rootfs.py" --self-test
 curl -fsSL --retry 2 "$release/SHA256SUMS" -o SHA256SUMS
 if (($# == 0)); then set -- arm64-v8a x86_64; fi
 for abi in "$@"; do
@@ -38,7 +40,9 @@ for abi in "$@"; do
     trap 'docker rm -f "$container" >/dev/null 2>&1 || true; sudo rm -rf "$work"' EXIT
     docker start -a "$container"
     [[ $(docker inspect --format='{{.State.ExitCode}}' "$container") = 0 ]]
-    docker export "$container" | gzip -n > "$root/app/src/main/assets/runtime-$abi.rootfs"
+    docker export "$container" > "$work/rootfs-$abi.tar"
+    python3 "$root/tools/canonical_rootfs.py" "$work/rootfs-$abi.tar" "$root/app/src/main/assets/runtime-$abi.rootfs"
+    rm "$work/rootfs-$abi.tar"
     docker rm "$container" >/dev/null
     trap 'sudo rm -rf "$work"' EXIT
 done

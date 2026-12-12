@@ -10,6 +10,8 @@ Site dosyaları uygulamanın özel alanında kalır. Yeniden içe aktarım mevcu
 
 Kararlı sürümler aynı Android anahtarıyla imzalanır. Güncelleyici kaynak APK eşleştiğinde önce kısmi paketi kullanır. Aksi halde tam APK’yi indirir. Her iki yol da hedef APK’nin SHA-256 değerini doğrular ve Android yükleyicisini açar.
 
+Kısmi paket biçimi (AWS1) eski sürümlerle uyumludur. CI yeniden oluşturulan APK'yi orijinaliyle bayt düzeyinde karşılaştırır; %15'ten az tasarruf varsa yalnız tam APK yayımlanır. PHP rootfs arşivinde dosya sırası ve zaman damgaları deterministik hale getirilmiştir. Aynı paket içerikleriyle sonraki derlemelerde daha küçük delta beklenir; PHP/Cloudflare değişirse veya ilk geçişte tam paket gerekebilir.
+
 ## Arka planda çalışma
 
 Uygulamadaki **Arka planda çalışma** ekranı Android pil optimizasyonu durumunu ve ayar kısayollarını gösterir. Vivo / OriginOS arka plan izni ayrı olabilir. Sunucu açıkken **Bağlantıyı test et** seçeneği TCP, PHP ve portal HTTP yanıtlarını ayrı ölçer. Sonuçlar **Tanılama → Kopyala** ile alınabilir.

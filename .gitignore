@@ -2,6 +2,7 @@
 **/build/
 local.properties
 app/src/main/assets/runtime-*.rootfs
+app/src/main/assets/cloudflared-*.bin
 app/src/main/jniLibs/
 *.jks
 
