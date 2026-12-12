@@ -1,7 +1,7 @@
 .gradle/
 **/build/
 local.properties
-app/src/main/assets/runtime-*.tar.gz
+app/src/main/assets/runtime-*.rootfs
 app/src/main/jniLibs/
 *.jks
 

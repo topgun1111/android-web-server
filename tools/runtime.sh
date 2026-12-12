@@ -26,7 +26,7 @@ for abi in arm64-v8a x86_64; do
     trap 'docker rm -f "$container" >/dev/null 2>&1 || true; sudo rm -rf "$work"' EXIT
     docker start -a "$container"
     [[ $(docker inspect --format='{{.State.ExitCode}}' "$container") = 0 ]]
-    docker export "$container" | gzip -n > "$root/app/src/main/assets/runtime-$abi.tar.gz"
+    docker export "$container" | gzip -n > "$root/app/src/main/assets/runtime-$abi.rootfs"
     docker rm "$container" >/dev/null
     trap 'sudo rm -rf "$work"' EXIT
 done

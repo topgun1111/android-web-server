@@ -29,6 +29,13 @@ jobs:
           platforms: arm64
       - run: bash tools/runtime.sh
       - run: gradle assembleDebug
+      - name: Verify bundled PHP runtimes
+        run: |
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          for arch in arm64-v8a x86_64; do
+            unzip -p "$apk" "assets/runtime-$arch.rootfs" | gzip -t
+          done
+          du -h "$apk"
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

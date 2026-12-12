@@ -47,7 +47,7 @@ final class RuntimeFiles {
         if (!stage.mkdirs()) throw new IOException("Cannot stage PHP runtime");
         String abi = Build.SUPPORTED_64_BIT_ABIS[0];
         try (TarArchiveInputStream in = new TarArchiveInputStream(new GZIPInputStream(
-                context.getAssets().open("runtime-" + abi + ".tar.gz")))) {
+                context.getAssets().open("runtime-" + abi + ".rootfs")))) {
             TarArchiveEntry entry;
             while ((entry = in.getNextTarEntry()) != null) {
                 File target = below(stage, entry.getName());
