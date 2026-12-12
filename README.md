@@ -10,6 +10,20 @@ Site dosyaları uygulamanın özel alanında kalır. Yeniden içe aktarım mevcu
 
 Kararlı sürümler aynı Android anahtarıyla imzalanır. Güncelleyici kaynak APK eşleştiğinde önce kısmi paketi kullanır. Aksi halde tam APK’yi indirir. Her iki yol da hedef APK’nin SHA-256 değerini doğrular ve Android yükleyicisini açar.
 
+## Arka planda çalışma
+
+Uygulamadaki **Arka planda çalışma** ekranı Android pil optimizasyonu durumunu ve ayar kısayollarını gösterir. Vivo / OriginOS arka plan izni ayrı olabilir. Sunucu açıkken **Bağlantıyı test et** seçeneği TCP, PHP ve portal HTTP yanıtlarını ayrı ölçer. Sonuçlar **Tanılama → Kopyala** ile alınabilir.
+
+## Site yedeği
+
+Önce sunucuyu durdur. **Site yedeği → ZIP yedeği al** ile siteyi ve kayıtları seçtiğin dosyaya kaydet. ZIP, öğrenci kayıtlarını ve parola özetlerini içerebilir. Açık oturumlar ve QR giriş kodları yedekten çıkarılır. **Geri yükle** mevcut siteyi ZIP'in içeriğiyle değiştirir. **Site ZIP’i aktar** seçeneği mevcut kayıtları koruyan olağan güncelleme içindir.
+
+## HTTPS tüneli
+
+Sunucu yalnızca telefondaki `127.0.0.1` adresinde dinler. Aynı telefonda ayrı çalışan bir tünel istemcisinin hedefi olarak uygulamada **HTTPS tüneli → Adresi kopyala** ile gösterilen adresi kullan. Sunucu 8080 doluysa farklı port seçebilir.
+
+[Cloudflare Tunnel kurulumunda](https://developers.cloudflare.com/tunnel/get-started/) alan adını ve yerel hedefi eşleştirebilirsin. Gölkent için yönetim erişimini kısıtla ve veli sayfalarına açık olacak yolları ayrı yapılandır. Uygulama kendi başına tünel veya herkese açık bağlantı oluşturmaz.
+
 ## Derleme
 
 JDK 17, Gradle 8.11.1, Android SDK 35 ve Docker gerekir. `bash tools/runtime.sh` çalıştırın, ardından `gradle assembleDebug` çalıştırın. Derleme çalışma zamanı, Alpine Linux 3.24 PHP 8.4 paketlerini ve Homedroid 1.2.2 Android sürümünden PRoot ikililerini kullanır. PRoot kaynakları ve derleme yamaları [ilgili Homedroid sürümündedir](https://github.com/sudiptacmd/homedroid/tree/v1.2.2/native). Paket lisans bilgileri Alpine paket veritabanında bulunur.

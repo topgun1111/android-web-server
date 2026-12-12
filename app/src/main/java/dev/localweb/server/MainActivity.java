@@ -16,12 +16,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 
 public final class MainActivity extends Activity {
-    private static final int IMPORT = 7, ALLOW_INSTALL = 8;
+    private static final int IMPORT = 7, ALLOW_INSTALL = 8, BACKUP = 9, RESTORE = 10;
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private static volatile boolean busy;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView status;
-    private Button start, importSite, update, openSite, check;
+    private Button start, importSite, update, openSite, check, backups;
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
             status.setText(WebService.status);
@@ -31,6 +31,7 @@ public final class MainActivity extends Activity {
             importSite.setEnabled(!busy && !WebService.active);
             update.setEnabled(!busy);
             check.setEnabled(!busy);
+            backups.setEnabled(!busy && !WebService.active);
             openSite.setEnabled(WebService.ready);
             handler.postDelayed(this, 500);
         }
@@ -78,8 +79,68 @@ public final class MainActivity extends Activity {
             });
         }));
         add(layout, "Tanılama", view -> showDiagnostics());
-        setContentView(layout);
+        add(layout, "Arka planda çalışma", view -> showBackground());
+        backups = add(layout, "Site yedeği", view -> showBackups());
+        add(layout, "HTTPS tüneli", view -> showTunnel());
+        ScrollView screen = new ScrollView(this);
+        screen.setFillViewport(true);
+        screen.addView(layout);
+        setContentView(screen);
         handler.post(refresh);
+    }
+
+    private void showBackground() {
+        PowerManager power = getSystemService(PowerManager.class);
+        boolean exempt = power.isIgnoringBatteryOptimizations(getPackageName());
+        String state = exempt ? "Android pil optimizasyonu: muaf." : "Android pil optimizasyonu: uygulanıyor.";
+        String guidance = "\n\nVivo / OriginOS: Ayarlar → Pil → Arka plan güç tüketimi yönetimi. Android Web Server için arka planda çalışmaya izin ver. Bu üretici ayarı yukarıdaki Android durumunda görünmeyebilir.";
+        new AlertDialog.Builder(this).setTitle("Arka planda çalışma").setMessage(state + guidance)
+                .setNeutralButton("Uygulama ayarları", (dialog, which) -> startActivity(
+                        new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))))
+                .setPositiveButton("Pil ayarları", (dialog, which) -> {
+                    Intent settings = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                    try { startActivity(settings); }
+                    catch (android.content.ActivityNotFoundException error) { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
+                })
+                .setNegativeButton("Kapat", null).show();
+    }
+
+    private void showTunnel() {
+        String origin = WebService.ready ? "http://127.0.0.1:" + WebService.port : "";
+        String message = origin.isEmpty()
+                ? "Yerel hedefi görmek için sunucuyu başlat."
+                : "Aynı telefonda çalışan tünel için yerel hedef:\n" + origin;
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("HTTPS tüneli")
+                .setMessage(message + "\n\nTünel ayrı kurulur. Gölkent yönetim sayfalarını yayımlamadan önce erişimi kısıtla.")
+                .setNeutralButton("Kurulum kılavuzu", (window, which) -> startActivity(new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("https://github.com/topgun1111/android-web-server/blob/main/README.md#https-t%C3%BCneli"))))
+                .setNegativeButton("Kapat", null);
+        if (!origin.isEmpty()) dialog.setPositiveButton("Adresi kopyala", (window, which) -> {
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            clipboard.setPrimaryClip(ClipData.newPlainText("Yerel tünel hedefi", origin));
+        });
+        dialog.show();
+    }
+
+    private void showBackups() {
+        new AlertDialog.Builder(this).setTitle("Site yedeği")
+                .setMessage("ZIP yedeği siteyi ve kayıtları içerir. Parola özeti ve öğrenci kayıtları varsa dosyayı özel tut.")
+                .setPositiveButton("ZIP yedeği al", (dialog, which) -> {
+                    if (!RuntimeFiles.site(this).isDirectory()) {
+                        WebService.status = "Yedeklenecek site yok.";
+                        return;
+                    }
+                    Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
+                            .putExtra(Intent.EXTRA_TITLE, "site-backup.zip");
+                    startActivityForResult(save, BACKUP);
+                })
+                .setNeutralButton("Geri yükle", (dialog, which) -> {
+                    Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip");
+                    startActivityForResult(pick, RESTORE);
+                })
+                .setNegativeButton("Kapat", null).show();
     }
 
     private void showDiagnostics() {
@@ -122,9 +183,27 @@ public final class MainActivity extends Activity {
         if (request == IMPORT && result == RESULT_OK && data != null && !WebService.active) {
             Uri uri = data.getData();
             runTask("Site aktarılıyor…", () -> {
-                SiteImport.replace(this, uri);
+                SiteImport.replace(this, uri, true);
                 WebService.status = "Site hazır. Başlat’a dokunun.";
             });
+        } else if (request == BACKUP && result == RESULT_OK && data != null && !WebService.active) {
+            Uri uri = data.getData();
+            runTask("Site yedekleniyor…", () -> {
+                try (java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (out == null) throw new java.io.IOException("ZIP dosyası açılamadı.");
+                    SiteBackup.write(RuntimeFiles.site(this), out);
+                }
+                WebService.status = "Site yedeği kaydedildi.";
+            });
+        } else if (request == RESTORE && result == RESULT_OK && data != null && !WebService.active) {
+            Uri uri = data.getData();
+            new AlertDialog.Builder(this).setTitle("Site yedeğini geri yükle")
+                    .setMessage("ZIP içindeki site ve kayıtlar mevcut sitenin yerini alacak.")
+                    .setPositiveButton("Geri yükle", (dialog, which) -> runTask("Site yedeği geri yükleniyor…", () -> {
+                        SiteImport.replace(this, uri, false);
+                        WebService.status = "Site yedeği geri yüklendi.";
+                    }))
+                    .setNegativeButton("İptal", null).show();
         } else if (request == ALLOW_INSTALL && getPackageManager().canRequestPackageInstalls()) {
             File apk = new File(getCacheDir(), "updates/update.apk");
             if (apk.isFile()) requestInstall(apk);

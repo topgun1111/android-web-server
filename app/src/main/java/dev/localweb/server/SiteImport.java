@@ -9,7 +9,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 final class SiteImport {
-    static void replace(Context context, Uri uri) throws Exception {
+    static void replace(Context context, Uri uri, boolean preserveRecords) throws Exception {
         File site = RuntimeFiles.site(context);
         File stage = new File(context.getFilesDir(), "site-stage").getCanonicalFile();
         File backup = new File(context.getFilesDir(), "site-backup");
@@ -43,9 +43,11 @@ final class SiteImport {
         if (!new File(candidate, "index.php").isFile() && !new File(candidate, "index.html").isFile()
                 && !new File(candidate, "portal.php").isFile())
             throw new IOException("ZIP içinde index.php, index.html veya portal.php bulunamadı.");
-        for (String path : new String[]{"data", "disiplin/data", "chat/msgs.json"}) {
-            File old = new File(site, path);
-            if (old.exists()) preserve(old, new File(candidate, path));
+        if (preserveRecords) {
+            for (String path : new String[]{"data", "disiplin/data", "chat/msgs.json"}) {
+                File old = new File(site, path);
+                if (old.exists()) preserve(old, new File(candidate, path));
+            }
         }
         RuntimeFiles.delete(backup);
         if (site.exists() && !site.renameTo(backup)) throw new IOException("Site yedeklenemedi.");
