@@ -47,16 +47,22 @@ for path, contents in (
                    input=contents, text=True, check=True)
 adb("shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
 adb("forward", "tcp:8080", "tcp:8080")
-for _ in range(8):
+def screen():
     adb("shell", "uiautomator", "dump", "/sdcard/server-smoke.xml")
-    ui = ET.fromstring(adb("shell", "cat", "/sdcard/server-smoke.xml"))
-    button = next((node for node in ui.iter("node") if node.get("text") == "Başlat"), None)
-    if button is not None:
-        x1, y1, x2, y2 = map(int, re.findall(r"\d+", button.get("bounds")))
-        adb("shell", "input", "tap", str((x1+x2)//2), str((y1+y2)//2))
-        break
-else:
-    raise AssertionError("Start button did not appear")
+    return ET.fromstring(adb("shell", "cat", "/sdcard/server-smoke.xml"))
+
+
+def tap(label):
+    for _ in range(8):
+        node = next((item for item in screen().iter("node") if item.get("text", "").casefold() == label.casefold()), None)
+        if node is not None:
+            x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
+            adb("shell", "input", "tap", str((x1+x2)//2), str((y1+y2)//2))
+            return
+    raise AssertionError(f"Button did not appear: {label}")
+
+
+tap("Başlat")
 
 deadline = time.monotonic() + 75
 while time.monotonic() < deadline:
@@ -95,4 +101,10 @@ for _ in range(4):
     print(f"PHP password POST + redirect: {(time.monotonic() - started) * 1000:.0f} ms")
     with client.open(portal + "?logout=1", timeout=5) as response:
         assert response.read() == b"Sign in"
-print("Android PHP server and session login smoke test passed")
+tap("Tanılama")
+report = next((node.get("text", "") for node in screen().iter("node")
+               if "Son olaylar" in node.get("text", "")), "")
+assert "POST portal HTTP 302" in report and "POST portal HTTP 401" in report, "Missing portal diagnostics"
+assert "fixture-only" not in report, "Submitted password leaked"
+tap("Kopyala")
+print("Android PHP server, session login and copyable diagnostics smoke test passed")

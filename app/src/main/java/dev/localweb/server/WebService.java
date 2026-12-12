@@ -24,6 +24,7 @@ public final class WebService extends Service {
         if (active) return START_NOT_STICKY;
         active = true;
         status = "PHP hazırlanıyor…";
+        Diagnostics.add("Sunucuyu başlatma isteği");
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel("server", "Web sunucusu", NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
@@ -40,6 +41,7 @@ public final class WebService extends Service {
             File site = RuntimeFiles.site(this);
             if (!site.isDirectory()) throw new IOException("Önce site ZIP dosyasını aktarın.");
             port = choosePort();
+            Diagnostics.add("Yerel port seçildi: " + port);
             String libs = getApplicationInfo().nativeLibraryDir;
             List<String> command = new ArrayList<>(Arrays.asList(libs + "/libproot.so", "-0", "--kill-on-exit",
                     "-r", RuntimeFiles.runtime(this).getPath(), "-w", "/site",
@@ -61,21 +63,34 @@ public final class WebService extends Service {
                     if (!ready && line.contains("Development Server") && line.contains("started")) {
                         ready = true;
                         status = "Sunucu hazır: http://127.0.0.1:" + port;
+                        Diagnostics.add("PHP dinlemeye başladı");
                         NotificationManager manager = getSystemService(NotificationManager.class);
                         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
                         manager.notify(1, new Notification.Builder(this, "server").setContentTitle("Android Web Server")
                                 .setContentText(status).setSmallIcon(android.R.drawable.stat_notify_sync)
                                 .setContentIntent(open).setOngoing(true).build());
-                    } else if (line.contains("[AWS] POST")) {
-                        status = line.substring(line.indexOf("[AWS] POST") + 6);
+                    } else if (line.contains("[AWS] ")) {
+                        String event = line.substring(line.indexOf("[AWS] ") + 6);
+                        if (event.matches("(GET|HEAD|POST|OTHER) (portal|php|static) (başladı #[0-9a-f]+|HTTP [0-9]{3} · [0-9]+ ms #[0-9a-f]+)")) {
+                            Diagnostics.add(event);
+                            if (event.startsWith("POST ")) status = event;
+                        }
                     } else if (!ready || line.contains("PHP Fatal error")) {
                         status = line;
+                        if (line.contains("PHP Fatal error")) Diagnostics.add("PHP ölümcül hata bildirdi");
                     }
                 }
             }
-            if (!cancelled && process.waitFor() == 0) status = "Sunucu kapalı";
+            if (!cancelled) {
+                int exitCode = process.waitFor();
+                Diagnostics.add("PHP işlem çıkış kodu: " + exitCode);
+                if (exitCode == 0) status = "Sunucu kapalı";
+            }
         } catch (Exception error) {
-            if (!cancelled) status = "Sunucu hatası: " + error.getMessage();
+            if (!cancelled) {
+                status = "Sunucu hatası: " + error.getMessage();
+                Diagnostics.add("Başlatma hatası: " + error.getClass().getSimpleName());
+            }
         } finally {
             ready = false;
             if (!cancelled) { active = false; stopSelf(id); }
@@ -97,6 +112,7 @@ public final class WebService extends Service {
 
     @Override public synchronized void onDestroy() {
         cancelled = true;
+        Diagnostics.add("Sunucu hizmeti durdu");
         ready = false;
         if (process != null) process.destroyForcibly();
         if (active) status = "Sunucu kapalı";

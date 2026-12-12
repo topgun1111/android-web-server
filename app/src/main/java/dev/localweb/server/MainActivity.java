@@ -1,6 +1,9 @@
 package dev.localweb.server;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.*;
@@ -66,8 +69,35 @@ public final class MainActivity extends Activity {
             if (apk == null) WebService.status = "Uygulama güncel.";
             else runOnUiThread(() -> requestInstall(apk));
         }));
+        add(layout, "Tanılama", view -> showDiagnostics());
         setContentView(layout);
         handler.post(refresh);
+    }
+
+    private void showDiagnostics() {
+        TextView details = new TextView(this);
+        details.setTextIsSelectable(true);
+        details.setTypeface(android.graphics.Typeface.MONOSPACE);
+        details.setPadding(24, 16, 24, 16);
+        details.setText(Diagnostics.report(this));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(details);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Tanılama")
+                .setView(scroll)
+                .setNeutralButton("Yenile", null)
+                .setPositiveButton("Kopyala", null)
+                .setNegativeButton("Kapat", null)
+                .create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> details.setText(Diagnostics.report(this)));
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String report = Diagnostics.report(this);
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            clipboard.setPrimaryClip(ClipData.newPlainText("Android Web Server Tanılama", report));
+            details.setText(report);
+            Toast.makeText(this, "Tanılama kopyalandı.", Toast.LENGTH_SHORT).show();
+        });
     }
 
     private Button add(LinearLayout layout, String label, View.OnClickListener click) {
@@ -111,9 +141,13 @@ public final class MainActivity extends Activity {
         if (busy) return;
         busy = true;
         WebService.status = message;
+        Diagnostics.add(message);
         WORK.execute(() -> {
             try { task.run(); }
-            catch (Exception error) { WebService.status = "Hata: " + error.getMessage(); }
+            catch (Exception error) {
+                WebService.status = "Hata: " + error.getMessage();
+                Diagnostics.add("İşlem hatası: " + error.getClass().getSimpleName());
+            }
             finally { busy = false; }
         });
     }

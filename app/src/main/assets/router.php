@@ -17,16 +17,18 @@ if ($file === false || !str_starts_with($file, '/site/') || !is_file($file)) {
     return;
 }
 $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
+$method = $_SERVER['REQUEST_METHOD'];
+if (!in_array($method, ['GET', 'HEAD', 'POST'], true)) $method = 'OTHER';
+$route = $file === '/site/portal.php' ? 'portal' : ($ext === 'php' ? 'php' : 'static');
+$started = hrtime(true);
+$requestId = bin2hex(random_bytes(4));
+if ($method === 'POST') error_log("[AWS] $method $route başladı #$requestId");
+register_shutdown_function(static function () use ($method, $route, $started, $requestId) {
+    $elapsed = (int) ((hrtime(true) - $started) / 1000000);
+    $code = http_response_code() ?: 200;
+    error_log("[AWS] $method $route HTTP $code · $elapsed ms #$requestId");
+});
 if ($ext === 'php') {
-    // Report the outcome without exposing submitted passwords, cookies, or query parameters.
-    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        $started = hrtime(true);
-        error_log('[AWS] POST alındı');
-        register_shutdown_function(static function () use ($started) {
-            $elapsed = (int) ((hrtime(true) - $started) / 1000000);
-            error_log('[AWS] POST HTTP ' . (http_response_code() ?: 200) . ' · ' . $elapsed . ' ms');
-        });
-    }
     $_SERVER['SCRIPT_FILENAME'] = $file;
     $_SERVER['SCRIPT_NAME'] = $_SERVER['PHP_SELF'] = substr($file, 5);
     require $file;
