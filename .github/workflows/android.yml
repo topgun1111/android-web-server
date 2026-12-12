@@ -48,14 +48,14 @@ jobs:
           disable-animations: true
           script: python3 tools/smoke.py
   release:
-    if: github.event_name == 'workflow_dispatch' && inputs.release_version != ''
+    if: (github.event_name == 'workflow_dispatch' && inputs.release_version != '') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release v0.1.2]'))
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
       contents: write
     env:
-      VERSION_NAME: ${{ inputs.release_version }}
+      VERSION_NAME: ${{ inputs.release_version || '0.1.2' }}
       VERSION_CODE: ${{ github.run_number }}
       GH_TOKEN: ${{ github.token }}
     steps:
