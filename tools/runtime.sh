@@ -10,7 +10,17 @@ if (($# == 0)); then set -- arm64-v8a x86_64; fi
 for abi in "$@"; do
     case "$abi" in arm64-v8a|x86_64) ;; *) echo "Unknown ABI: $abi" >&2; exit 2 ;; esac
     platform=linux/amd64
-    [[ $abi != arm64-v8a ]] || platform=linux/arm64
+    cfarch=amd64
+    cfdigest=55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef
+    if [[ $abi == arm64-v8a ]]; then
+        platform=linux/arm64
+        cfarch=arm64
+        cfdigest=113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373
+    fi
+    # Official pinned Linux binary, not an unverified third-party Android APK.
+    curl -fsSL --retry 2 "https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-$cfarch" -o "cloudflared-$abi"
+    printf '%s  %s\n' "$cfdigest" "cloudflared-$abi" | sha256sum -c -
+    cp "cloudflared-$abi" "$root/app/src/main/assets/cloudflared-$abi.bin"
     apk=homedroid-1.2.2-$abi.apk
     curl -fsSL --retry 2 "$release/$apk" -o "$apk"
     grep -F "  $apk" SHA256SUMS | sha256sum -c -

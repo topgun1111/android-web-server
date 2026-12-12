@@ -80,6 +80,22 @@ else:
 
 # A preserved runtime can contain the router from an earlier APK.
 tap("Durdur")
+# Wait for the service and its old listener to stop before altering the router.
+deadline = time.monotonic() + 15
+while time.monotonic() < deadline:
+    stopped = any(n.get("text", "").casefold() == "başlat" for n in screen().iter("node"))
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8080/_android_server_check", timeout=1):
+            listener_closed = False
+    except urllib.error.HTTPError:
+        listener_closed = False
+    except OSError:
+        listener_closed = True
+    if stopped and listener_closed:
+        break
+    time.sleep(0.5)
+else:
+    raise AssertionError("Old PHP listener did not stop")
 subprocess.run(["adb", "shell", "-T",
                 f"run-as {PACKAGE} tee files/runtime-1/router.php >/dev/null"],
                input="<?php echo 'stale router';", text=True, check=True)
@@ -132,4 +148,16 @@ assert "Bağlantı testi Site /portal.php HTTP 200" in report
 assert "POST portal HTTP 302" in report and "POST portal HTTP 401" in report, "Missing portal diagnostics"
 assert "fixture-only" not in report, "Submitted password leaked"
 tap("Kopyala")
-print("Android PHP server, session login and in-app connection probe passed")
+tap("Kapat")
+# This tests execution in Android/PRoot without creating a tunnel or using real credentials.
+# Scroll if the tunnel button is below the emulator viewport.
+adb("shell", "input", "swipe", "300", "850", "300", "250", "350")
+tap("HTTPS tüneli")
+tap("Uyumluluğu test et")
+for _ in range(12):
+    if any("Tünel istemcisi hazır: cloudflared 2026.12.0" in n.get("text", "") for n in screen().iter("node")):
+        break
+    time.sleep(1)
+else:
+    raise AssertionError("Cloudflared Android runtime compatibility test did not pass")
+print("Android PHP server, session login, in-app connection probe and offline tunnel client passed")

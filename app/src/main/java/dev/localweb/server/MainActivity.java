@@ -111,9 +111,12 @@ public final class MainActivity extends Activity {
                 ? "Yerel hedefi görmek için sunucuyu başlat."
                 : "Aynı telefonda çalışan tünel için yerel hedef:\n" + origin;
         AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("HTTPS tüneli")
-                .setMessage(message + "\n\nTünel ayrı kurulur. Gölkent yönetim sayfalarını yayımlamadan önce erişimi kısıtla.")
-                .setNeutralButton("Kurulum kılavuzu", (window, which) -> startActivity(new Intent(Intent.ACTION_VIEW,
-                        Uri.parse("https://github.com/topgun1111/android-web-server/blob/main/README.md#https-t%C3%BCneli"))))
+                .setMessage(message + "\n\nBu sürüm tünel açmaz; yalnızca istemcinin cihazda çalışmasını test eder. Gölkent'in tüm sayfaları için kimlik doğrulaması gereklidir.")
+                .setNeutralButton("Uyumluluğu test et", (window, which) -> runTask("Tünel istemcisi test ediliyor…", () -> {
+                    String result = TunnelCheck.run(this);
+                    WebService.status = result;
+                    Diagnostics.add(result);
+                }))
                 .setNegativeButton("Kapat", null);
         if (!origin.isEmpty()) dialog.setPositiveButton("Adresi kopyala", (window, which) -> {
             ClipboardManager clipboard = getSystemService(ClipboardManager.class);

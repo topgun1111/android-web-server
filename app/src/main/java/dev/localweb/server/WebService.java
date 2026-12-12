@@ -94,7 +94,10 @@ public final class WebService extends Service {
             }
         } finally {
             ready = false;
-            if (!cancelled) { active = false; stopSelf(id); }
+            port = 0;
+            if (cancelled) status = "Sunucu kapalı";
+            active = false;
+            if (!cancelled) stopSelf(id);
         }
     }
 
@@ -115,9 +118,21 @@ public final class WebService extends Service {
         cancelled = true;
         Diagnostics.add("Sunucu hizmeti durdu");
         ready = false;
-        if (process != null) process.destroyForcibly();
-        if (active) status = "Sunucu kapalı";
-        active = false;
+        if (active) status = "Sunucu durduruluyor…";
+        Process stopping = process;
+        if (stopping != null) {
+            // Give PRoot a chance to clean up all PHP workers before escalating.
+            stopping.destroy();
+            new Thread(() -> {
+                try {
+                    if (!stopping.waitFor(3, java.util.concurrent.TimeUnit.SECONDS))
+                        stopping.destroyForcibly();
+                } catch (InterruptedException error) {
+                    stopping.destroyForcibly();
+                    Thread.currentThread().interrupt();
+                }
+            }, "php-stop").start();
+        }
         super.onDestroy();
     }
 }

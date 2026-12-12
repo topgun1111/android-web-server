@@ -22,7 +22,9 @@ Uygulamadaki **Arka planda çalışma** ekranı Android pil optimizasyonu durumu
 
 Sunucu yalnızca telefondaki `127.0.0.1` adresinde dinler. Aynı telefonda ayrı çalışan bir tünel istemcisinin hedefi olarak uygulamada **HTTPS tüneli → Adresi kopyala** ile gösterilen adresi kullan. Sunucu 8080 doluysa farklı port seçebilir.
 
-[Cloudflare Tunnel kurulumunda](https://developers.cloudflare.com/tunnel/get-started/) alan adını ve yerel hedefi eşleştirebilirsin. Gölkent için yönetim erişimini kısıtla ve veli sayfalarına açık olacak yolları ayrı yapılandır. Uygulama kendi başına tünel veya herkese açık bağlantı oluşturmaz.
+Gölkent için **tüm yollar** (veli sayfaları, statik dosyalar ve yönetim dahil) kimlik doğrulamasının arkasında olmalıdır. Gerçek verileri yayımlamadan önce [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/) üzerinde yalnızca onaylı e-posta adreslerine izin verilmeli, bypass politikası kullanılmamalı ve [tünel tarafında JWT doğrulaması](https://developers.cloudflare.com/tunnel/reference/origin-parameters/) etkinleştirilmelidir. Kimlik doğrulamasız ve geçersiz JWT isteklerinin reddedildiği test edilmeden siteyi internete açma.
+
+APK resmi cloudflared 2026.12.0 Linux ikilisini SHA-256 doğrulamasıyla içerir. **HTTPS tüneli → Uyumluluğu test et** sadece `cloudflared --version` çalıştırır; tünel açmaz, ağ bağlantısı kurmaz, kimlik bilgisi istemez. Bu, Android/PRoot uyumluluğunun ilk aşamasıdır. Gerçek HTTPS tüneli yönetimi, kimlik bilgisi saklama, bağlantı ve yeniden bağlanma testleri henüz tamamlanmadı.
 
 ## Derleme
 
