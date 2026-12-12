@@ -41,7 +41,10 @@ final class RuntimeFiles {
 
     static void prepare(Context context) throws Exception {
         File root = runtime(context);
-        if (new File(root, ".ready").isFile()) return;
+        if (new File(root, ".ready").isFile()) {
+            refreshRouter(context, root);
+            return;
+        }
         File stage = new File(context.getFilesDir(), "runtime-stage").getCanonicalFile();
         delete(stage);
         if (!stage.mkdirs()) throw new IOException("Cannot stage PHP runtime");
@@ -68,10 +71,20 @@ final class RuntimeFiles {
             }
         }
         new File(stage, "tmp/sessions").mkdirs();
-        try (InputStream in = context.getAssets().open("router.php");
-             OutputStream out = new FileOutputStream(new File(stage, "router.php"))) { copy(in, out); }
+        refreshRouter(context, stage);
         new File(stage, ".ready").createNewFile();
         delete(root);
         if (!stage.renameTo(root)) throw new IOException("Cannot activate PHP runtime");
+    }
+
+    private static void refreshRouter(Context context, File root) throws IOException {
+        File pending = new File(root, "router.php.pending");
+        try (InputStream in = context.getAssets().open("router.php");
+             OutputStream out = new FileOutputStream(pending)) {
+            copy(in, out);
+        }
+        java.nio.file.Files.move(pending.toPath(), new File(root, "router.php").toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE);
     }
 }

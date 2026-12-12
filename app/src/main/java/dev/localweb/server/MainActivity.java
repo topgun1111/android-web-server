@@ -21,7 +21,7 @@ public final class MainActivity extends Activity {
     private static volatile boolean busy;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView status;
-    private Button start, importSite, update, openSite;
+    private Button start, importSite, update, openSite, check;
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
             status.setText(WebService.status);
@@ -30,6 +30,7 @@ public final class MainActivity extends Activity {
             start.setEnabled(!busy);
             importSite.setEnabled(!busy && !WebService.active);
             update.setEnabled(!busy);
+            check.setEnabled(!busy);
             openSite.setEnabled(WebService.ready);
             handler.postDelayed(this, 500);
         }
@@ -68,6 +69,13 @@ public final class MainActivity extends Activity {
             File apk = Updates.download(this);
             if (apk == null) WebService.status = "Uygulama güncel.";
             else runOnUiThread(() -> requestInstall(apk));
+        }));
+        check = add(layout, "Bağlantıyı test et", view -> runTask("Bağlantı testi çalışıyor…", () -> {
+            ConnectionCheck.run(this);
+            WebService.status = "Bağlantı testi tamamlandı.";
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) showDiagnostics();
+            });
         }));
         add(layout, "Tanılama", view -> showDiagnostics());
         setContentView(layout);

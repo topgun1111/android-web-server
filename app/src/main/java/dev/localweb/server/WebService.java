@@ -23,6 +23,7 @@ public final class WebService extends Service {
     @Override public synchronized int onStartCommand(Intent intent, int flags, int id) {
         if (active) return START_NOT_STICKY;
         active = true;
+        port = 0;
         status = "PHP hazırlanıyor…";
         Diagnostics.add("Sunucuyu başlatma isteği");
         NotificationManager manager = getSystemService(NotificationManager.class);

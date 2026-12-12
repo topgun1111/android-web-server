@@ -1,4 +1,11 @@
 <?php
+header('X-Android-Web-Server: 1');
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && ($_SERVER['REQUEST_URI'] ?? '') === '/_android_server_check') {
+    header('Content-Type: text/plain; charset=UTF-8');
+    header('Cache-Control: no-store');
+    echo 'PHP hazır';
+    return;
+}
 $uri = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH);
 $path = is_string($uri) ? rawurldecode($uri) : '';
 $deny = static function () { http_response_code(404); echo 'Not found'; };

@@ -78,6 +78,24 @@ else:
     print([n.get("text") for n in xml.iter("node") if n.get("text")])
     raise AssertionError("PHP did not serve the test page")
 
+# A preserved runtime can contain the router from an earlier APK.
+tap("Durdur")
+subprocess.run(["adb", "shell", "-T",
+                f"run-as {PACKAGE} tee files/runtime-1/router.php >/dev/null"],
+               input="<?php echo 'stale router';", text=True, check=True)
+tap("Başlat")
+deadline = time.monotonic() + 30
+while time.monotonic() < deadline:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8080/_android_server_check", timeout=2) as response:
+            assert response.headers["X-Android-Web-Server"] == "1"
+            assert response.read().decode() == "PHP hazır"
+        break
+    except OSError:
+        time.sleep(1)
+else:
+    raise AssertionError("Existing runtime did not pick up the new router")
+
 try:
     urllib.request.urlopen("http://127.0.0.1:8080/data/private.txt", timeout=3)
 except urllib.error.HTTPError as error:
@@ -101,10 +119,17 @@ for _ in range(4):
     print(f"PHP password POST + redirect: {(time.monotonic() - started) * 1000:.0f} ms")
     with client.open(portal + "?logout=1", timeout=5) as response:
         assert response.read() == b"Sign in"
-tap("Tanılama")
-report = next((node.get("text", "") for node in screen().iter("node")
-               if "Son olaylar" in node.get("text", "")), "")
+tap("Bağlantıyı test et")
+for _ in range(8):
+    report = next((n.get("text", "") for n in screen().iter("node") if "Son olaylar" in n.get("text", "")), "")
+    if "Bağlantı testi Site /portal.php gövde" in report:
+        break
+else:
+    raise AssertionError("In-app connection probe did not finish")
+assert "Bağlantı testi TCP 127.0.0.1:8080" in report
+assert "Bağlantı testi PHP HTTP 200" in report and "uygulama sunucusu" in report
+assert "Bağlantı testi Site /portal.php HTTP 200" in report
 assert "POST portal HTTP 302" in report and "POST portal HTTP 401" in report, "Missing portal diagnostics"
 assert "fixture-only" not in report, "Submitted password leaked"
 tap("Kopyala")
-print("Android PHP server, session login and copyable diagnostics smoke test passed")
+print("Android PHP server, session login and in-app connection probe passed")
