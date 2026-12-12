@@ -18,7 +18,7 @@ public final class MainActivity extends Activity {
     private static volatile boolean busy;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView status;
-    private Button start, importSite, update;
+    private Button start, importSite, update, openSite;
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
             status.setText(WebService.status);
@@ -27,6 +27,7 @@ public final class MainActivity extends Activity {
             start.setEnabled(!busy);
             importSite.setEnabled(!busy && !WebService.active);
             update.setEnabled(!busy);
+            openSite.setEnabled(WebService.ready);
             handler.postDelayed(this, 500);
         }
     };
@@ -55,9 +56,10 @@ public final class MainActivity extends Activity {
                 startForegroundService(service);
             }
         });
-        add(layout, "Tarayıcıda aç", view -> {
+        openSite = add(layout, "Tarayıcıda aç", view -> {
+            if (!WebService.ready) return;
             String page = new File(RuntimeFiles.site(this), "portal.php").isFile() ? "/portal.php" : "/";
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:" + WebService.PORT + page)));
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:" + WebService.port + page)));
         });
         update = add(layout, "Güncelle", view -> runTask("Güncellemeler kontrol ediliyor…", () -> {
             File apk = Updates.download(this);

@@ -1,4 +1,5 @@
 """Smoke-test the PHP runtime in a disposable Android emulator."""
+import http.cookiejar
 import re
 import subprocess
 import time
@@ -7,6 +8,26 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 PACKAGE = "dev.localweb.server"
+FIXTURE = """<?php
+session_save_path(__DIR__ . '/data/sessions');
+session_start();
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (password_verify($_POST['password'] ?? '', trim(file_get_contents(__DIR__ . '/data/password.hash')))) {
+        session_regenerate_id(true);
+        $_SESSION['signed_in'] = true;
+        session_write_close();
+        header('Location: portal.php');
+        exit;
+    }
+    http_response_code(401);
+}
+if (isset($_GET['logout'])) {
+    session_destroy();
+    header('Location: portal.php');
+    exit;
+}
+echo empty($_SESSION['signed_in']) ? 'Sign in' : 'Signed in';
+"""
 
 
 def adb(*args):
@@ -14,8 +35,14 @@ def adb(*args):
 
 
 adb("install", "-g", "app/build/outputs/apk/debug/app-debug.apk")
-adb("shell", "run-as", PACKAGE, "mkdir", "-p", "files/site/data")
-for path, contents in (("index.php", "<?php echo strrev('KO-php');"), ("data/private.txt", "fixture")):
+adb("shell", "run-as", PACKAGE, "mkdir", "-p", "files/site/data/sessions")
+digest = subprocess.check_output(
+    ["php", "-r", 'echo password_hash("fixture-only", PASSWORD_BCRYPT, ["cost"=>12]);'], text=True
+)
+for path, contents in (
+    ("index.php", "<?php echo strrev('KO-php');"), ("data/private.txt", "fixture"),
+    ("portal.php", FIXTURE), ("data/password.hash", digest),
+):
     subprocess.run(["adb", "shell", "-T", f"run-as {PACKAGE} tee files/site/{path} >/dev/null"],
                    input=contents, text=True, check=True)
 adb("shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
@@ -51,4 +78,21 @@ except urllib.error.HTTPError as error:
     assert error.code == 404
 else:
     raise AssertionError("Private data was exposed")
-print("Android PHP server smoke test passed")
+portal = "http://127.0.0.1:8080/portal.php"
+client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+with client.open(portal, timeout=5) as response:
+    assert response.read() == b"Sign in"
+try:
+    client.open(portal, b"password=wrong", timeout=8)
+except urllib.error.HTTPError as error:
+    assert error.code == 401
+else:
+    raise AssertionError("Incorrect password was accepted")
+for _ in range(4):
+    started = time.monotonic()
+    with client.open(portal, b"password=fixture-only", timeout=8) as response:
+        assert response.read() == b"Signed in"
+    print(f"PHP password POST + redirect: {(time.monotonic() - started) * 1000:.0f} ms")
+    with client.open(portal + "?logout=1", timeout=5) as response:
+        assert response.read() == b"Sign in"
+print("Android PHP server and session login smoke test passed")

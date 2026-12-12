@@ -18,6 +18,15 @@ if ($file === false || !str_starts_with($file, '/site/') || !is_file($file)) {
 }
 $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
 if ($ext === 'php') {
+    // Report the outcome without exposing submitted passwords, cookies, or query parameters.
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        $started = hrtime(true);
+        error_log('[AWS] POST alındı');
+        register_shutdown_function(static function () use ($started) {
+            $elapsed = (int) ((hrtime(true) - $started) / 1000000);
+            error_log('[AWS] POST HTTP ' . (http_response_code() ?: 200) . ' · ' . $elapsed . ' ms');
+        });
+    }
     $_SERVER['SCRIPT_FILENAME'] = $file;
     $_SERVER['SCRIPT_NAME'] = $_SERVER['PHP_SELF'] = substr($file, 5);
     require $file;
