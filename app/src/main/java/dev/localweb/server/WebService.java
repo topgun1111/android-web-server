@@ -53,7 +53,7 @@ public final class WebService extends Service {
             // Start a new session so all forked PHP workers belong to a private group.
             // The shell reports its real PID before exec; it becomes the group leader.
             command.addAll(0, Arrays.asList("/system/bin/toybox", "setsid", "/system/bin/sh", "-c",
-                    "printf 'AWS_GROUP=%s\\n' \"$\"; exec \"$@\"", "aws-server"));
+                    "printf 'AWS_GROUP=%s\\n' \"$$\"; exec \"$@\"", "aws-server"));
             ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
             builder.environment().put("PHP_CLI_SERVER_WORKERS", "4");
             builder.environment().put("PROOT_LOADER", libs + "/libproot-loader.so");
