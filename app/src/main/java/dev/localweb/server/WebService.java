@@ -107,6 +107,7 @@ public final class WebService extends Service {
                 Diagnostics.add("Başlatma hatası: " + error.getClass().getSimpleName());
             }
         } finally {
+            TunnelManager.stop();
             synchronized (this) {
                 // Clean up workers even if the parent exits unexpectedly.
                 stopGroup();
@@ -134,6 +135,7 @@ public final class WebService extends Service {
 
     @Override public synchronized void onDestroy() {
         cancelled = true;
+        TunnelManager.stop();
         Diagnostics.add("Sunucu hizmeti durdu");
         ready = false;
         if (active) status = "Sunucu durduruluyor…";

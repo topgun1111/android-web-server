@@ -24,11 +24,18 @@ Uygulamadaki **Arka planda çalışma** ekranı Android pil optimizasyonu durumu
 
 ## HTTPS tüneli
 
-Sunucu yalnızca telefondaki `127.0.0.1` adresinde dinler. Aynı telefonda ayrı çalışan bir tünel istemcisinin hedefi olarak uygulamada **HTTPS tüneli → Adresi kopyala** ile gösterilen adresi kullan. Sunucu 8080 doluysa farklı port seçebilir.
+Sunucu yalnızca telefondaki `127.0.0.1` adresinde dinler. İnternet sekmesinde yerleşik named tunnel yönetilir. Yerel sunucu 8080 doluysa farklı port seçebilir; named tunnel ise 8080 gerektirir.
 
 Gölkent için **tüm yollar** (veli sayfaları, statik dosyalar ve yönetim dahil) kimlik doğrulamasının arkasında olmalıdır. Gerçek verileri yayımlamadan önce [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/) üzerinde yalnızca onaylı e-posta adreslerine izin verilmeli, bypass politikası kullanılmamalı ve [tünel tarafında JWT doğrulaması](https://developers.cloudflare.com/tunnel/reference/origin-parameters/) etkinleştirilmelidir. Kimlik doğrulamasız ve geçersiz JWT isteklerinin reddedildiği test edilmeden siteyi internete açma.
 
-APK resmi cloudflared 2026.12.0 Linux ikilisini SHA-256 doğrulamasıyla içerir. **HTTPS tüneli → Uyumluluğu test et** sadece `cloudflared --version` çalıştırır; tünel açmaz, ağ bağlantısı kurmaz, kimlik bilgisi istemez. Bu, Android/PRoot uyumluluğunun ilk aşamasıdır. Gerçek HTTPS tüneli yönetimi, kimlik bilgisi saklama, bağlantı ve yeniden bağlanma testleri henüz tamamlanmadı.
+APK resmi cloudflared 2026.12.0 Linux ikilisini SHA-256 doğrulamasıyla içerir. Uygulamada Sunucu, İnternet, Site ve Sürüm sekmeleri vardır. İnternet varsayılan olarak kapalıdır.
+
+1. Cloudflare panelinde remotely managed (named) tunnel oluştur, bir HTTPS hostname tanımla ve hedefi `http://127.0.0.1:8080` yap. Gerçek öğrenci verileri için önce Access politikası uygula.
+2. Yerel sunucuyu başlat. İnternet → Tünel ayarları bölümünde HTTPS adresini ve connector tokenini kaydet. Tokeni kimseyle paylaşma.
+3. İnterneti aç seçeneğine dokun. Bağlantı durumu cloudflared yerel /ready kontrolüyle gösterilir; hostname yönlendirmesini ayrıca tarayıcıyla doğrula.
+4. İnterneti kapat veya yerel sunucuyu durdur. Tünel de kapanır. Otomatik yeniden bağlanma açıksa istemci bağlantı kaybından sonra yeniden dener. Uygulama otomatik olarak internet erişimi başlatmaz.
+
+**Uyumluluğu test et** yalnızca `cloudflared --version` çalıştırır. Emülatör testi gerçek tünel tokeni kullanmaz. Canlı bağlantı, ağ değişimi ve Cloudflare Access yapılandırması gerçek cihazda ayrıca doğrulanmalıdır.
 
 ## Derleme
 

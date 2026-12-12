@@ -35,6 +35,8 @@ final class Diagnostics {
                 .append("Mimari: ").append(String.join(", ", Build.SUPPORTED_64_BIT_ABIS)).append('\n')
                 .append("Sunucu: ").append(WebService.ready ? "hazır" : WebService.active ? "başlatılıyor" : "kapalı").append('\n')
                 .append("Yerel adres: ").append(WebService.port == 0 ? "henüz seçilmedi" : "http://127.0.0.1:" + WebService.port).append('\n')
+                .append("İnternet tüneli: ").append(TunnelManager.status).append('\n')
+                .append("Tünel yeniden deneme: ").append(TunnelManager.retries).append('\n')
                 .append("PHP çalışma zamanı: ").append(new File(RuntimeFiles.runtime(context), ".ready").isFile() ? "hazır" : "kurulmamış").append('\n')
                 .append("Site aktarıldı: ").append(site.isDirectory()).append('\n')
                 .append("portal.php mevcut: ").append(new File(site, "portal.php").isFile()).append('\n')

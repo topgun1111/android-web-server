@@ -152,9 +152,15 @@ assert "fixture-only" not in report, "Submitted password leaked"
 tap("Kopyala")
 tap("Kapat")
 # This tests execution in Android/PRoot without creating a tunnel or using real credentials.
-# Scroll if the tunnel button is below the emulator viewport.
-adb("shell", "input", "swipe", "300", "850", "300", "250", "350")
-tap("HTTPS tüneli")
+tap("Site")
+assert any(n.get("text") == "Site ZIP’i aktar" for n in screen().iter("node"))
+tap("Sürüm")
+assert any(n.get("text") == "Güncelle" for n in screen().iter("node"))
+tap("İnternet")
+assert any(n.get("text") == "İnterneti aç" for n in screen().iter("node"))
+tap("İnterneti aç")
+assert any(n.get("text") == "Tünel ayarları" for n in screen().iter("node"))
+tap("İptal")
 tap("Uyumluluğu test et")
 for _ in range(12):
     if any("Tünel istemcisi hazır: cloudflared 2026.12.0" in n.get("text", "") for n in screen().iter("node")):

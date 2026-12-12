@@ -20,7 +20,11 @@ public final class MainActivity extends Activity {
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private static volatile boolean busy;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private TextView status;
+    private TextView status, localAddress, tunnelStatus, publicAddress;
+    private Button tunnelToggle, tunnelConfig, tunnelCopy, tunnelOpen, tunnelTest;
+    private LinearLayout[] pages;
+    private Button[] tabs;
+    private int selectedTab;
     private Button start, importSite, update, openSite, check, backups;
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
@@ -28,6 +32,16 @@ public final class MainActivity extends Activity {
             status.setContentDescription(WebService.status);
             start.setText(WebService.active ? "Durdur" : "Başlat");
             start.setEnabled(!busy);
+            localAddress.setText(WebService.ready ? "http://127.0.0.1:" + WebService.port : "Yerel sunucu kapalı");
+            tunnelStatus.setText(TunnelManager.status + " · Yeniden deneme: " + TunnelManager.retries);
+            String url = TunnelManager.address(MainActivity.this);
+            publicAddress.setText(url.isEmpty() ? "Henüz HTTPS adresi tanımlanmadı" : url);
+            tunnelToggle.setText(TunnelManager.active ? "İnterneti kapat" : "İnterneti aç");
+            tunnelToggle.setEnabled(!busy && (TunnelManager.active || WebService.ready));
+            tunnelConfig.setEnabled(!TunnelManager.active && !busy);
+            tunnelCopy.setEnabled(!url.isEmpty());
+            tunnelOpen.setEnabled(TunnelManager.connected && !url.isEmpty());
+            tunnelTest.setEnabled(WebService.ready && !TunnelManager.active && !busy);
             importSite.setEnabled(!busy && !WebService.active);
             update.setEnabled(!busy);
             check.setEnabled(!busy);
@@ -50,43 +64,118 @@ public final class MainActivity extends Activity {
         status = new TextView(this);
         status.setPadding(0, inset, 0, inset);
         layout.addView(status);
-        importSite = add(layout, "Site ZIP’i aktar", view -> {
+        LinearLayout navigation = new LinearLayout(this);
+        navigation.setOrientation(LinearLayout.HORIZONTAL);
+        String[] names = {"Sunucu", "İnternet", "Site", "Sürüm"};
+        tabs = new Button[names.length];
+        pages = new LinearLayout[names.length];
+        for (int i = 0; i < names.length; i++) {
+            final int page = i;
+            Button tab = new Button(this);
+            tab.setText(names[i]);
+            tab.setTextSize(12);
+            tab.setAllCaps(false);
+            tab.setPadding(0, 0, 0, 0);
+            tab.setMinWidth(0);
+            tab.setMinimumWidth(0);
+            tab.setOnClickListener(v -> selectTab(page));
+            navigation.addView(tab, new LinearLayout.LayoutParams(0, -2, 1f));
+            tabs[i] = tab;
+            LinearLayout body = new LinearLayout(this);
+            body.setOrientation(LinearLayout.VERTICAL);
+            pages[i] = body;
+        }
+        layout.addView(navigation);
+        ScrollView screen = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        for (LinearLayout page : pages) content.addView(page);
+        screen.addView(content);
+        layout.addView(screen, new LinearLayout.LayoutParams(-1, 0, 1f));
+        localAddress = info(pages[0], "Yerel sunucu kapalı");
+        importSite = add(pages[2], "Site ZIP’i aktar", view -> {
             Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip");
             startActivityForResult(picker, IMPORT);
         });
-        start = add(layout, "Başlat", view -> {
+        start = add(pages[0], "Başlat", view -> {
             Intent service = new Intent(this, WebService.class);
             if (WebService.active) stopService(service); else {
                 if (!RuntimeFiles.site(this).isDirectory()) { WebService.status = "Önce site ZIP dosyasını aktarın."; return; }
                 startForegroundService(service);
             }
         });
-        openSite = add(layout, "Tarayıcıda aç", view -> {
+        openSite = add(pages[0], "Tarayıcıda aç", view -> {
             if (!WebService.ready) return;
             String page = new File(RuntimeFiles.site(this), "portal.php").isFile() ? "/portal.php" : "/";
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:" + WebService.port + page)));
         });
-        update = add(layout, "Güncelle", view -> runTask("Güncellemeler kontrol ediliyor…", () -> {
+        update = add(pages[3], "Güncelle", view -> runTask("Güncellemeler kontrol ediliyor…", () -> {
             File apk = Updates.download(this);
             if (apk == null) WebService.status = "Uygulama güncel.";
             else runOnUiThread(() -> requestInstall(apk));
         }));
-        check = add(layout, "Bağlantıyı test et", view -> runTask("Bağlantı testi çalışıyor…", () -> {
+        check = add(pages[0], "Bağlantıyı test et", view -> runTask("Bağlantı testi çalışıyor…", () -> {
             ConnectionCheck.run(this);
             WebService.status = "Bağlantı testi tamamlandı.";
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) showDiagnostics();
             });
         }));
-        add(layout, "Tanılama", view -> showDiagnostics());
-        add(layout, "Arka planda çalışma", view -> showBackground());
-        backups = add(layout, "Site yedeği", view -> showBackups());
-        add(layout, "HTTPS tüneli", view -> showTunnel());
-        ScrollView screen = new ScrollView(this);
-        screen.setFillViewport(true);
-        screen.addView(layout);
-        setContentView(screen);
+        add(pages[0], "Tanılama", view -> showDiagnostics());
+        add(pages[0], "Arka planda çalışma", view -> showBackground());
+        backups = add(pages[2], "Site yedeği", view -> showBackups());
+        info(pages[2], "Site aktarımı ve geri yükleme için sunucuyu durdurun.");
+        tunnelStatus = info(pages[1], TunnelManager.status);
+        publicAddress = info(pages[1], "Henüz HTTPS adresi tanımlanmadı");
+        tunnelToggle = add(pages[1], "İnterneti aç", view -> {
+            if (TunnelManager.active) { TunnelManager.stop(); return; }
+            if (!TunnelManager.configured(this)) { showTunnelConfig(); return; }
+            new AlertDialog.Builder(this).setTitle("İnternet erişimini aç")
+                .setMessage("Cloudflare ayarlarına göre site dışarıdan erişilebilir. Öğrenci verileri içeren sitelerde önce tüm yollar için Cloudflare Access kurun. Test için örnek veri kullanın.")
+                .setPositiveButton("Bağlan", (dialog, which) -> TunnelManager.start(this))
+                .setNegativeButton("İptal", null).show();
+        });
+        tunnelConfig = add(pages[1], "Tünel ayarları", view -> showTunnelConfig());
+        tunnelCopy = add(pages[1], "HTTPS adresini kopyala", view -> {
+            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("HTTPS", TunnelManager.address(this)));
+        });
+        tunnelOpen = add(pages[1], "HTTPS adresini aç", view -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(TunnelManager.address(this)))));
+        tunnelTest = add(pages[1], "Uyumluluğu test et", view -> runTask("Tünel istemcisi test ediliyor…", () -> {
+            String result = TunnelCheck.run(this);
+            WebService.status = result;
+            Diagnostics.add(result);
+        }));
+        add(pages[1], "Cloudflare paneli", view -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://one.dash.cloudflare.com/"))));
+        try {
+            android.content.pm.PackageInfo version = getPackageManager().getPackageInfo(getPackageName(), 0);
+            info(pages[3], "Yüklü sürüm: " + version.versionName + " (" + version.versionCode + ")");
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
+        info(pages[3], "Uygun kısmi paket varsa önce o kullanılır; imza ve bütünlük Android tarafından denetlenir.");
+        setContentView(layout);
+        selectTab(saved == null ? 0 : saved.getInt("tab", 0));
         handler.post(refresh);
+    }
+
+    private void selectTab(int index) {
+        selectedTab = Math.max(0, Math.min(index, pages.length - 1));
+        for (int i = 0; i < pages.length; i++) {
+            pages[i].setVisibility(i == selectedTab ? View.VISIBLE : View.GONE);
+            tabs[i].setEnabled(i != selectedTab);
+        }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putInt("tab", selectedTab);
+    }
+
+    private TextView info(LinearLayout page, String text) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextIsSelectable(true);
+        view.setPadding(0, 16, 0, 16);
+        page.addView(view);
+        return view;
     }
 
     private void showBackground() {
@@ -105,24 +194,36 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("Kapat", null).show();
     }
 
-    private void showTunnel() {
-        String origin = WebService.ready ? "http://127.0.0.1:" + WebService.port : "";
-        String message = origin.isEmpty()
-                ? "Yerel hedefi görmek için sunucuyu başlat."
-                : "Aynı telefonda çalışan tünel için yerel hedef:\n" + origin;
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("HTTPS tüneli")
-                .setMessage(message + "\n\nBu sürüm tünel açmaz; yalnızca istemcinin cihazda çalışmasını test eder. Gölkent'in tüm sayfaları için kimlik doğrulaması gereklidir.")
-                .setNeutralButton("Uyumluluğu test et", (window, which) -> runTask("Tünel istemcisi test ediliyor…", () -> {
-                    String result = TunnelCheck.run(this);
-                    WebService.status = result;
-                    Diagnostics.add(result);
-                }))
-                .setNegativeButton("Kapat", null);
-        if (!origin.isEmpty()) dialog.setPositiveButton("Adresi kopyala", (window, which) -> {
-            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
-            clipboard.setPrimaryClip(ClipData.newPlainText("Yerel tünel hedefi", origin));
-        });
+    private void showTunnelConfig() {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(24, 8, 24, 8);
+        info(form, "Cloudflare panelinde bir named tunnel oluşturun. Public hostname hedefi: http://127.0.0.1:8080");
+        EditText address = new EditText(this);
+        address.setSingleLine(true);
+        address.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        address.setHint("https://site.example.com");
+        address.setText(TunnelManager.address(this));
+        form.addView(address);
+        EditText token = new EditText(this);
+        token.setSingleLine(true);
+        token.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        token.setHint("Tünel tokeni (boş: mevcut token)");
+        token.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        form.addView(token);
+        CheckBox reconnect = new CheckBox(this);
+        reconnect.setText("Otomatik yeniden bağlan");
+        reconnect.setChecked(TunnelManager.settings(this).getBoolean("reconnect", true));
+        form.addView(reconnect);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Tünel ayarları").setView(form)
+                .setPositiveButton("Kaydet", null).setNegativeButton("İptal", null).create();
+        dialog.getWindow();
         dialog.show();
+        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if (TunnelManager.save(this, address.getText().toString().trim(), token.getText().toString().trim(), reconnect.isChecked())) dialog.dismiss();
+            else Toast.makeText(this, "Geçerli HTTPS adresi ve tünel tokeni gerekli", Toast.LENGTH_LONG).show();
+        });
     }
 
     private void showBackups() {
