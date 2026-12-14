@@ -46,9 +46,13 @@ JDK 17, Gradle 8.11.1, Android SDK 35 ve Docker gerekir. `bash tools/runtime.sh`
 - `legacy` mevcut Android uygulamasının bakımı ve geliştirilmesi içindir.
 - `rust-engine` Windows ve Android için ortak Rust motorunun geliştirme dalıdır.
 
-### Windows prototipi
+### Windows arayüzü ve komut satırı
 
-Rust (Cargo) ve Windows için PHP 8.4 CLI kurulu olmalıdır. Prototip, yerel bir
+Taşınabilir Windows paketini açıp **Rust Web Server.exe** dosyasını çalıştırın.
+Site klasörünü ve portu seçip sunucuyu başlatabilir, hazır olduğunda tarayıcıda açabilirsiniz.
+Grafik arayüz WinForms ile, sunucu motoru Rust ile çalışır.
+
+Komut satırından kaynak kodla çalıştırmak için Rust (Cargo) ve Windows için PHP 8.4 CLI kurulu olmalıdır. Prototip, yerel bir
 test sitesi ve platforma uygun bir PHP yönlendiricisi alır.
 
 ```powershell

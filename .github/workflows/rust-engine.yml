@@ -31,6 +31,8 @@ jobs:
           $env:SERVER_PHP = Join-Path $portable 'php/php.exe'
           $env:SERVER_ROUTER = Join-Path $portable 'router.php'
           python tools/rust-windows-smoke.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tools/smoke-windows-desktop.ps1 -PackageDirectory $portable
 
   android-engine:
     runs-on: ubuntu-latest

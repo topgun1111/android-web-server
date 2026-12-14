@@ -18,6 +18,12 @@ $stage = Join-Path ([System.IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString
 try {
     New-Item -ItemType Directory -Path $stage | Out-Null
     Copy-Item -LiteralPath $engine -Destination $stage
+    $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    $reference = Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8\System.Net.Http.dll'
+    $desktop = Join-Path $stage 'Rust Web Server.exe'
+    $source = Join-Path $repo 'windows\desktop\Program.cs'
+    & $compiler /nologo /target:winexe /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/reference:$reference" "/out:$desktop" $source
+    if ($LASTEXITCODE -ne 0) { throw "Windows desktop build failed: $LASTEXITCODE" }
     Copy-Item -LiteralPath (Join-Path $repo 'app\src\main\assets\router.php') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $repo 'windows\start-server.cmd') -Destination $stage
     $runtime = Join-Path $stage 'php'
