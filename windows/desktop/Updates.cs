@@ -7,6 +7,7 @@ using System.Net.Http;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -98,7 +99,8 @@ internal sealed partial class ServerWindow
 
     private static async Task DownloadInstaller(HttpClient client, string url, Asset asset, string target)
     {
-        using (var response = await client.GetAsync(url))
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2)))
+        using (var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeout.Token))
         {
             response.EnsureSuccessStatusCode();
             var length = response.Content.Headers.ContentLength;
@@ -112,12 +114,12 @@ internal sealed partial class ServerWindow
                 var buffer = new byte[65536];
                 long written = 0;
                 int count;
-                while ((count = await input.ReadAsync(buffer, 0, buffer.Length)) != 0)
+                while ((count = await input.ReadAsync(buffer, 0, buffer.Length, timeout.Token)) != 0)
                 {
                     written += count;
                     if (written > asset.size) throw new IOException("Güncelleme dosyası beklenenden büyük.");
                     sha.TransformBlock(buffer, 0, count, buffer, 0);
-                    await output.WriteAsync(buffer, 0, count);
+                    await output.WriteAsync(buffer, 0, count, timeout.Token);
                 }
                 sha.TransformFinalBlock(new byte[0], 0, 0);
                 var digest = BitConverter.ToString(sha.Hash).Replace("-", "");
