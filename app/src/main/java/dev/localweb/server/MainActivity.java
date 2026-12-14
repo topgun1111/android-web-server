@@ -26,17 +26,26 @@ public final class MainActivity extends Activity {
     private Button[] tabs;
     private int selectedTab;
     private Button start, importSite, update, openSite, check, backups;
+    private static void updateText(TextView view, String text) {
+        if (!text.contentEquals(view.getText())) {
+            view.setText(text);
+        }
+    }
+
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
-            status.setText(WebService.status);
-            status.setContentDescription(WebService.status);
-            start.setText(WebService.active ? "Durdur" : "Başlat");
+            String serverStatus = WebService.status;
+            updateText(status, serverStatus);
+            if (!serverStatus.equals(status.getContentDescription())) {
+                status.setContentDescription(serverStatus);
+            }
+            updateText(start, WebService.active ? "Durdur" : "Başlat");
             start.setEnabled(!busy);
-            localAddress.setText(WebService.ready ? "http://127.0.0.1:" + WebService.port : "Yerel sunucu kapalı");
-            tunnelStatus.setText(TunnelManager.status + " · Yeniden deneme: " + TunnelManager.retries);
+            updateText(localAddress, WebService.ready ? "http://127.0.0.1:" + WebService.port : "Yerel sunucu kapalı");
+            updateText(tunnelStatus, TunnelManager.status + " · Yeniden deneme: " + TunnelManager.retries);
             String url = TunnelManager.address(MainActivity.this);
-            publicAddress.setText(url.isEmpty() ? "Henüz HTTPS adresi tanımlanmadı" : url);
-            tunnelToggle.setText(TunnelManager.active ? "İnterneti kapat" : "İnterneti aç");
+            updateText(publicAddress, url.isEmpty() ? "Henüz HTTPS adresi tanımlanmadı" : url);
+            updateText(tunnelToggle, TunnelManager.active ? "İnterneti kapat" : "İnterneti aç");
             tunnelToggle.setEnabled(!busy && (TunnelManager.active || WebService.ready));
             tunnelConfig.setEnabled(!TunnelManager.active && !busy);
             tunnelCopy.setEnabled(!url.isEmpty());
