@@ -191,6 +191,7 @@ tap("Kapat")
 # This tests execution in Android/PRoot without creating a tunnel or using real credentials.
 tap("Site")
 assert any(n.get("text") == "Site ZIP’i aktar" for n in screen().iter("node"))
+assert any(n.get("text") == "GitHub’dan siteyi çek" for n in screen().iter("node"))
 tap("Sürüm")
 assert any(n.get("text") == "Güncelle" for n in screen().iter("node"))
 tap("İnternet")

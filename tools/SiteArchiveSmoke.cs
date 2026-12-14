@@ -41,6 +41,14 @@ internal static class SiteArchiveSmoke
             catch (IOException) { rejected = true; }
             Assert(rejected && !File.Exists(Path.Combine(root, "escaped.txt")) && File.Exists(records),
                 "Invalid ZIP did not leave the previous site intact.");
+            const string fixtureRepository = "octocat/Hello-World";
+            Assert(GitHubSite.Repository("https://github.com/octocat/Hello-World.git/") == fixtureRepository,
+                "GitHub URL did not normalize to a repository name.");
+            var githubZip = Path.Combine(root, "github.zip");
+            GitHubSite.Download(fixtureRepository, "", "", githubZip).GetAwaiter().GetResult();
+            using (var zip = ZipFile.OpenRead(githubZip))
+                Assert(zip.Entries.Count > 0, "GitHub download returned an empty archive.");
+            Console.WriteLine("GitHub public repository archive download passed.");
             Console.WriteLine("ZIP import, record preservation, backup, restore and invalid ZIP protection passed.");
         }
         finally { Directory.Delete(root, true); }

@@ -100,3 +100,16 @@ paketteki `cloudflared.exe` dosyasını kullanın ve Cloudflare'de belirlenen HT
 tünel anahtarını girin. Anahtar oturum boyunca çalıştırıcıya aktarılır, diske yazılmaz.
 Sürüm menüsü GitHub'dan güncelleme arar, kurulum dosyasının SHA-256 değerini kontrol eder
 ve kullanıcı onayından sonra kurulum sihirbazını açar.
+
+
+### GitHub’dan site güncellemesi
+
+Rust Android ve Windows uygulamalarında **Site → GitHub’dan siteyi çek** seçeneği
+vardır. Sunucuyu durdurun, `kullanıcı/depo` biçiminde adı veya GitHub bağlantısını
+girin. Dal veya etiket boş bırakılırsa deponun varsayılan dalı kullanılır.
+Özel depolar için sadece ilgili depoda **Contents: Read** izni olan bir GitHub
+tokeni girin. Token yalnızca o indirme için kullanılır ve kaydedilmez.
+
+İndirilen ZIP mevcut site aktarımından geçer. `data/`, `disiplin/data/` ve
+`chat/msgs.json` yerel kayıtları korunur. Windows'ta güncellenmiş kopya yönetilen
+site klasörüne alınır. Bu işlem elle başlatılır ve cihazlar arasında veri eşitlemez.

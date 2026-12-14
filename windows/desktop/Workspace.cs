@@ -19,6 +19,7 @@ internal sealed partial class ServerWindow
         actions = new MenuStrip { BackColor = Canvas };
         var siteMenu = new ToolStripMenuItem("Site");
         siteMenu.DropDownItems.Add("Site ZIP’i aktar…", null, delegate { ImportSite(true); });
+        siteMenu.DropDownItems.Add("GitHub’dan siteyi çek…", null, delegate { PullGitHubSite(); });
         siteMenu.DropDownItems.Add("ZIP yedeği al…", null, delegate { BackupSite(); });
         siteMenu.DropDownItems.Add("ZIP yedeğini geri yükle…", null, delegate { ImportSite(false); });
         actions.Items.Add(siteMenu);

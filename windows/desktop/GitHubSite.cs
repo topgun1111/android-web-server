@@ -1,0 +1,143 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+internal sealed partial class ServerWindow
+{
+    private async void PullGitHubSite()
+    {
+        if (!RequireStopped()) return;
+        string repository, branch, token;
+        using (var dialog = new Form { Text = "GitHub’dan siteyi çek", ClientSize = new Size(510, 248),
+            StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false, MinimizeBox = false })
+        {
+            var source = new TextBox { Left = 18, Top = 43, Width = 470, AccessibleName = "GitHub deposu" };
+            var reference = new TextBox { Left = 18, Top = 99, Width = 470, AccessibleName = "Dal veya etiket" };
+            var secret = new TextBox { Left = 18, Top = 155, Width = 470, AccessibleName = "GitHub token", UseSystemPasswordChar = true };
+            var pull = new Button { Left = 368, Top = 198, Width = 120, Height = 32,
+                Text = "Siteyi çek", DialogResult = DialogResult.OK };
+            using (var key = Registry.CurrentUser.OpenSubKey(RegistryPath))
+            {
+                if (key != null)
+                {
+                    source.Text = key.GetValue("GitHubRepository", "") as string ?? "";
+                    reference.Text = key.GetValue("GitHubRef", "") as string ?? "";
+                }
+            }
+            dialog.Controls.AddRange(new Control[] {
+                MakeLabel("GitHub deposu (kullanıcı/depo)",18,18,465,22,10,Ink,true), source,
+                MakeLabel("Dal veya etiket (boşsa varsayılan dal)",18,74,465,22,10,Ink,true), reference,
+                MakeLabel("Özel depo için okuma tokeni (kaydedilmez)",18,130,465,22,10,Ink,true), secret,
+                MakeLabel("Mevcut yerel kayıtlar korunur.",18,203,330,22,10,Muted,false), pull
+            });
+            dialog.AcceptButton = pull;
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            try { repository = GitHubSite.Repository(source.Text); }
+            catch (ArgumentException error) { ShowError(error.Message); return; }
+            branch = reference.Text.Trim();
+            token = secret.Text.Trim();
+        }
+
+        var previous = site.Text.Trim();
+        if (!Directory.Exists(previous)) previous = ManagedSite;
+        var archive = Path.Combine(Path.GetTempPath(), "rust-site-" + Guid.NewGuid().ToString("N") + ".zip");
+        changing = true;
+        UpdateControls();
+        status.Text = "Site GitHub’dan çekiliyor…";
+        try
+        {
+            await GitHubSite.Download(repository, branch, token, archive);
+            await Task.Run(() => SiteArchive.Import(archive, ManagedSite, previous));
+            site.Text = ManagedSite;
+            SaveSettings();
+            using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))
+            {
+                key.SetValue("GitHubRepository", repository);
+                key.SetValue("GitHubRef", branch);
+            }
+            Record("GitHub sitesi güncellendi: " + repository);
+            MessageBox.Show(this, "Site güncellendi. Sunucuyu başlatabilirsiniz.", "GitHub");
+        }
+        catch (Exception error) { ShowError(error is HttpRequestException ? "GitHub bağlantısı başarısız." : error.Message); }
+        finally
+        {
+            try { File.Delete(archive); }
+            catch (IOException) { Record("Geçici GitHub arşivi silinemedi"); }
+            catch (UnauthorizedAccessException) { Record("Geçici GitHub arşivi silinemedi"); }
+            changing = false;
+            UpdateControls();
+        }
+    }
+}
+
+internal static class GitHubSite
+{
+    private const long MaxArchive = 2L * 1024 * 1024 * 1024;
+
+    internal static string Repository(string value)
+    {
+        var name = Regex.Replace(value.Trim(), @"\Ahttps://github\.com/", "", RegexOptions.IgnoreCase)
+            .TrimEnd('/');
+        if (name.EndsWith(".git", StringComparison.Ordinal)) name = name.Substring(0, name.Length - 4);
+        if (!Regex.IsMatch(name, @"\A[A-Za-z0-9-]+/[A-Za-z0-9_.-]+\z") ||
+                name.EndsWith("/.", StringComparison.Ordinal) || name.EndsWith("/..", StringComparison.Ordinal))
+            throw new ArgumentException("Depoyu kullanıcı/depo biçiminde girin.");
+        return name;
+    }
+
+    internal static async Task Download(string repository, string branch, string token, string file)
+    {
+        var endpoint = "https://api.github.com/repos/" + repository + "/zipball";
+        if (branch.Length != 0) endpoint += "/" + Uri.EscapeDataString(branch);
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(20)))
+        using (var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+            { Timeout = TimeSpan.FromSeconds(45) })
+        {
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Rust-Web-Server");
+            Uri archive;
+            using (var request = new HttpRequestMessage(HttpMethod.Get, endpoint))
+            {
+                request.Headers.Accept.ParseAdd("application/vnd.github+json");
+                if (token.Length != 0) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                using (var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token))
+                {
+                    if (response.StatusCode != HttpStatusCode.Found)
+                        throw new IOException("GitHub depo arşivini vermedi (HTTP " + (int)response.StatusCode + "). Depoyu, dalı ve erişim iznini kontrol edin.");
+                    archive = response.Headers.Location;
+                }
+            }
+            if (archive == null || !archive.IsAbsoluteUri || archive.Scheme != "https" ||
+                !archive.Host.Equals("codeload.github.com", StringComparison.OrdinalIgnoreCase) ||
+                archive.UserInfo.Length != 0 || archive.Port != 443)
+                throw new IOException("GitHub arşiv adresi doğrulanamadı.");
+            using (var response = await client.GetAsync(archive, HttpCompletionOption.ResponseHeadersRead, timeout.Token))
+            {
+                if (!response.IsSuccessStatusCode) throw new IOException("GitHub ZIP dosyası indirilemedi.");
+                if (response.Content.Headers.ContentLength > MaxArchive)
+                    throw new IOException("GitHub ZIP dosyası 2 GB sınırını aşıyor.");
+                using (var input = await response.Content.ReadAsStreamAsync())
+                using (var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    var buffer = new byte[65536];
+                    long total = 0;
+                    int count;
+                    while ((count = await input.ReadAsync(buffer, 0, buffer.Length, timeout.Token)) != 0)
+                    {
+                        total += count;
+                        if (total > MaxArchive) throw new IOException("GitHub ZIP dosyası 2 GB sınırını aşıyor.");
+                        await output.WriteAsync(buffer, 0, count, timeout.Token);
+                    }
+                }
+            }
+        }
+    }
+}

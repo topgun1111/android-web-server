@@ -25,7 +25,7 @@ public final class MainActivity extends Activity {
     private LinearLayout[] pages;
     private Button[] tabs;
     private int selectedTab;
-    private Button start, importSite, update, openSite, check, backups;
+    private Button start, importSite, pullSite, update, openSite, check, backups;
     private static void updateText(TextView view, String text) {
         if (!text.contentEquals(view.getText())) {
             view.setText(text);
@@ -52,6 +52,7 @@ public final class MainActivity extends Activity {
             tunnelOpen.setEnabled(TunnelManager.connected && !url.isEmpty());
             tunnelTest.setEnabled(WebService.ready && !TunnelManager.active && !busy);
             importSite.setEnabled(!busy && !WebService.active);
+            pullSite.setEnabled(!busy && !WebService.active);
             update.setEnabled(!busy);
             check.setEnabled(!busy);
             backups.setEnabled(!busy && !WebService.active);
@@ -106,7 +107,9 @@ public final class MainActivity extends Activity {
             Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip");
             startActivityForResult(picker, IMPORT);
         });
+        pullSite = add(pages[2], "GitHub’dan siteyi çek", view -> showGitHubPull());
         start = add(pages[0], "Başlat", view -> {
+            if (busy) return;
             Intent service = new Intent(this, WebService.class);
             if (WebService.active) stopService(service); else {
                 if (!RuntimeFiles.site(this).isDirectory()) { WebService.status = "Önce site ZIP dosyasını aktarın."; return; }
@@ -201,6 +204,55 @@ public final class MainActivity extends Activity {
                     catch (android.content.ActivityNotFoundException error) { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
                 })
                 .setNegativeButton("Kapat", null).show();
+    }
+
+    private void showGitHubPull() {
+        if (busy || WebService.active) return;
+        android.content.SharedPreferences saved = getSharedPreferences("github-site", MODE_PRIVATE);
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(24, 8, 24, 8);
+        info(form, "Site dosyaları güncellenir, yerel kayıtlar korunur.");
+        EditText source = new EditText(this);
+        source.setSingleLine(true);
+        source.setHint("GitHub deposu (kullanıcı/depo)");
+        source.setText(saved.getString("repository", ""));
+        form.addView(source);
+        EditText branch = new EditText(this);
+        branch.setSingleLine(true);
+        branch.setHint("Dal veya etiket (boşsa varsayılan dal)");
+        branch.setText(saved.getString("ref", ""));
+        form.addView(branch);
+        EditText secret = new EditText(this);
+        secret.setSingleLine(true);
+        secret.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        secret.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        secret.setHint("Özel depo için okuma tokeni (kaydedilmez)");
+        form.addView(secret);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("GitHub’dan siteyi çek").setView(form)
+                .setPositiveButton("Siteyi çek", null).setNegativeButton("İptal", null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            if (busy || WebService.active) return;
+            String repository;
+            try { repository = GitHubSite.repository(source.getText().toString()); }
+            catch (IllegalArgumentException error) { source.setError(error.getMessage()); return; }
+            String ref = branch.getText().toString().trim();
+            String token = secret.getText().toString().trim();
+            secret.setText("");
+            dialog.dismiss();
+            runTask("Site GitHub’dan çekiliyor…", () -> {
+                File archive = File.createTempFile("github-site-", ".zip", getCacheDir());
+                try {
+                    GitHubSite.download(repository, ref, token, archive);
+                    SiteImport.replace(this, Uri.fromFile(archive), true);
+                    saved.edit().putString("repository", repository).putString("ref", ref).apply();
+                    WebService.status = "GitHub sitesi güncellendi. Sunucuyu başlatabilirsiniz.";
+                } finally {
+                    if (!archive.delete()) Diagnostics.add("Geçici GitHub arşivi silinemedi");
+                }
+            });
+        });
     }
 
     private void showTunnelConfig() {
