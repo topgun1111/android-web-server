@@ -48,8 +48,15 @@ for path, contents in (
 adb("shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
 adb("forward", "tcp:8080", "tcp:8080")
 def screen():
-    adb("shell", "uiautomator", "dump", "/sdcard/server-smoke.xml")
-    return ET.fromstring(adb("shell", "cat", "/sdcard/server-smoke.xml"))
+    path = "/sdcard/server-smoke.xml"
+    for _ in range(3):
+        adb("shell", "rm", "-f", path)
+        adb("shell", "uiautomator", "dump", path)
+        try:
+            return ET.fromstring(adb("shell", "cat", path))
+        except (subprocess.CalledProcessError, ET.ParseError):
+            time.sleep(1)
+    raise AssertionError("Emulator did not produce a UI hierarchy")
 
 
 def tap(label):
@@ -73,8 +80,7 @@ while time.monotonic() < deadline:
     except OSError:
         time.sleep(2)
 else:
-    adb("shell", "uiautomator", "dump", "/sdcard/server-smoke.xml")
-    xml = ET.fromstring(adb("shell", "cat", "/sdcard/server-smoke.xml"))
+    xml = screen()
     print([n.get("text") for n in xml.iter("node") if n.get("text")])
     raise AssertionError("PHP did not serve the test page")
 
