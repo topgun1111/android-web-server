@@ -20,36 +20,53 @@ try {
     }
 
 
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-    $window = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
-    function Find-Control([string]$name, $type = [Windows.Automation.ControlType]::Button) {
-        $condition = [Windows.Automation.PropertyCondition]::new(
-            [Windows.Automation.AutomationElement]::NameProperty, $name)
-        $controlType = [Windows.Automation.PropertyCondition]::new(
-            [Windows.Automation.AutomationElement]::ControlTypeProperty, $type)
-        $item = $window.FindFirst([Windows.Automation.TreeScope]::Descendants,
-            [Windows.Automation.AndCondition]::new($condition, $controlType))
-        if ($null -eq $item) { throw "Desktop control not found: $name" }
-        return $item
+    Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class DesktopSmoke {
+    private delegate bool Visitor(IntPtr window, IntPtr parameter);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, Visitor visit, IntPtr parameter);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder result, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr size, StringBuilder text);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr unused, string text);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+
+    private static IntPtr Find(IntPtr parent, string classPart, string label) {
+        IntPtr result = IntPtr.Zero;
+        EnumChildWindows(parent, delegate(IntPtr child, IntPtr unused) {
+            var kind = new StringBuilder(256);
+            GetClassName(child, kind, kind.Capacity);
+            if (kind.ToString().IndexOf(classPart, StringComparison.OrdinalIgnoreCase) < 0) return true;
+            var text = new StringBuilder(512);
+            SendMessage(child, 0x000D, (IntPtr)text.Capacity, text);
+            if (text.ToString() != label) return true;
+            result = child;
+            return false;
+        }, IntPtr.Zero);
+        if (result == IntPtr.Zero) throw new InvalidOperationException("Desktop control not found: " + classPart + " " + label);
+        return result;
     }
-    function Invoke-Button([string]$name) {
-        $button = Find-Control $name
-        $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+
+    public static void SetSite(IntPtr parent, string path) {
+        if (SendMessage(Find(parent, ".EDIT.", ""), 0x000C, IntPtr.Zero, path) == IntPtr.Zero)
+            throw new InvalidOperationException("The desktop site path could not be set.");
     }
+
+    public static void Click(IntPtr parent, string caption) {
+        var button = Find(parent, ".BUTTON.", caption);
+        SetForegroundWindow(parent);
+        if (!PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero))
+            throw new InvalidOperationException("Button click could not be queued: " + caption);
+    }
+}
+'@
     $site = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString())
     New-Item -ItemType Directory -Path $site | Out-Null
     Set-Content -LiteralPath (Join-Path $site 'index.php') -Value '<?php echo "desktop-fixture";' -Encoding ascii
-    $editCondition = [Windows.Automation.PropertyCondition]::new(
-        [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
-    $emptyEdits = @(
-        foreach ($edit in $window.FindAll([Windows.Automation.TreeScope]::Descendants, $editCondition)) {
-            $value = $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
-            if ($value.Current.Value -eq '') { $value }
-        }
-    )
-    if ($emptyEdits.Count -ne 1) { throw "Expected one empty site folder field, found $($emptyEdits.Count)." }
-    $emptyEdits[0].SetValue($site)
-    Invoke-Button 'Sunucuyu başlat'
+    [DesktopSmoke]::SetSite($process.MainWindowHandle, $site)
+    [DesktopSmoke]::Click($process.MainWindowHandle, 'Sunucuyu başlat')
     $online = $false
     $deadline = [DateTime]::UtcNow.AddSeconds(12)
     do {
@@ -61,7 +78,7 @@ try {
         }
     } until ($online -or [DateTime]::UtcNow -gt $deadline)
     if (-not $online) { throw 'The desktop Start button did not serve the PHP fixture.' }
-    Invoke-Button 'Sunucuyu durdur'
+    [DesktopSmoke]::Click($process.MainWindowHandle, 'Sunucuyu durdur')
     $deadline = [DateTime]::UtcNow.AddSeconds(10)
     do {
         Start-Sleep -Milliseconds 200
