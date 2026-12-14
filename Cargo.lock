@@ -3,6 +3,13 @@
 version = 3
 
 [[package]]
+name = "web-server-android-runner"
+version = "0.1.0"
+dependencies = [
+ "web-server-engine",
+]
+
+[[package]]
 name = "web-server-engine"
 version = "0.1.0"
 

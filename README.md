@@ -56,6 +56,16 @@ cargo run --locked -p web-server-windows -- "C:\php\php.exe" "C:\test-site" "C:\
 ```
 
 Tarayıcıda `http://127.0.0.1:8080/` adresini açın. Kapatmak için çalıştırdığınız
-konsolda Enter'a basın. Windows paketleme, Gölkent uyumlu yönlendirici, Android
-bağlantısı ve her iki platformda dağıtım henüz tamamlanmadı. Android kodu bu
-dalda da mevcut Java sunucusunu kullanıyor.
+konsolda Enter'a basın. Windows paketleme ve Gölkent doğrulaması henüz tamamlanmadı.
+
+
+### Rust geliştirme aşamaları
+
+1. Android'de PHP sürecini ortak Rust motoruyla başlat. Foreground service ve PHP
+   işlem grubunun kapatılması Android katmanında kalır. APK testinde gerçek PHP
+   oturumu, dinleyicinin kapanması ve Rust sürecinin çalışması kontrol edilir.
+2. Windows arayüzü, PHP paketi ve Gölkent uyumlu yönlendirme.
+3. Her iki platformda veri taşıma, güncelleme ve kararlı yayın doğrulaması.
+
+Rust dalında Android APK derlemesi için mevcut çalışma zamanına ek olarak
+Linux üzerinde NDK 27.2.12479018 ile `bash tools/rust-android.sh` çalıştırın.

@@ -52,6 +52,7 @@ public final class WebService extends Service {
                     "-d", "session.save_path=/tmp/sessions", "-S", "127.0.0.1:" + port, "-t", "/site", "/router.php"));
             // Start a new session so all forked PHP workers belong to a private group.
             // The shell reports its real PID before exec; it becomes the group leader.
+            command.add(0, libs + "/libwebserver_runner.so");
             command.addAll(0, Arrays.asList("/system/bin/toybox", "setsid", "/system/bin/sh", "-c",
                     "printf 'AWS_GROUP=%s\\n' \"$$\"; exec \"$@\"", "aws-server"));
             ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
@@ -75,6 +76,10 @@ public final class WebService extends Service {
                         continue;
                     }
                     if (cancelled) continue;
+                    if (line.equals("AWS_RUST_RUNNER=started")) {
+                        android.util.Log.i("LocalWebServer", "Rust PHP runner started");
+                        continue;
+                    }
                     if (!ready && line.contains("Development Server") && line.contains("started")) {
                         ready = true;
                         status = "Sunucu hazır: http://127.0.0.1:" + port;
