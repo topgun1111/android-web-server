@@ -31,8 +31,7 @@ try {
     $versionSource = Join-Path $stage 'version.cs'
     Set-Content -LiteralPath $versionSource -Encoding utf8 -Value ('[assembly: System.Reflection.AssemblyVersion("' + $appVersion + '.0")]')
     $references = @('/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', "/reference:$reference",
-        "/reference:$framework\System.IO.Compression.dll", "/reference:$framework\System.IO.Compression.FileSystem.dll",
-        "/reference:$framework\System.Web.Extensions.dll")
+        "/reference:$framework\System.IO.Compression.dll", "/reference:$framework\System.IO.Compression.FileSystem.dll")
     & $compiler /nologo /target:winexe /codepage:65001 @references "/out:$desktop" @sources $versionSource
     if ($LASTEXITCODE -ne 0) { throw "Windows desktop build failed: $LASTEXITCODE" }
     Remove-Item -LiteralPath $versionSource

@@ -63,6 +63,10 @@ jobs:
           $env:SERVER_ROUTER = Join-Path $portable 'router.php'
           python tools/rust-windows-smoke.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:SERVER_LAN = '1'
+          python tools/rust-windows-smoke.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item Env:SERVER_LAN
           ./tools/smoke-windows-desktop.ps1 -PackageDirectory $portable
 
       - name: Build and test Windows installer

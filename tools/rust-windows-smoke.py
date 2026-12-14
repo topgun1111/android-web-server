@@ -46,10 +46,11 @@ def main():
             port = probe.getsockname()[1]
 
         address = f"http://127.0.0.1:{port}/"
-        with subprocess.Popen(
-            [str(executable), php, str(root), str(router), str(port)],
-            stdin=subprocess.PIPE,
-        ) as server:
+        command = [str(executable), php, str(root), str(router), str(port)]
+        lan = os.environ.get("SERVER_LAN") == "1"
+        if lan:
+            command.append("--lan")
+        with subprocess.Popen(command, stdin=subprocess.PIPE) as server:
             try:
                 deadline = time.monotonic() + 10
                 while True:
@@ -65,6 +66,9 @@ def main():
                         if time.monotonic() >= deadline:
                             raise
                         time.sleep(0.1)
+                bind = '0.0.0.0' if lan else '127.0.0.1'
+                listeners = subprocess.check_output(['netstat', '-ano', '-p', 'tcp'], text=True).splitlines()
+                assert any(line.split()[1:2] == [f'{bind}:{port}'] and 'LISTENING' in line for line in listeners), bind
                 with browser.open(Request(address, data=b"fixture=1"), timeout=2) as response:
                     assert response.read() == b"signed-in"
                 with browser.open(address, timeout=2) as response:
