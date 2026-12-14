@@ -124,7 +124,11 @@ public final class MainActivity extends Activity {
         update = add(pages[3], "Güncelle", view -> runTask("Güncellemeler kontrol ediliyor…", () -> {
             File apk = Updates.download(this);
             if (apk == null) WebService.status = "Uygulama güncel.";
-            else runOnUiThread(() -> requestInstall(apk));
+            else runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                Toast.makeText(this, "Güncelleme indirildi ve doğrulandı.", Toast.LENGTH_LONG).show();
+                requestInstall(apk);
+            });
         }));
         check = add(pages[0], "Bağlantıyı test et", view -> runTask("Bağlantı testi çalışıyor…", () -> {
             ConnectionCheck.run(this);
@@ -251,7 +255,13 @@ public final class MainActivity extends Activity {
                     GitHubSite.download(repository, ref, token, archive);
                     SiteImport.replace(this, Uri.fromFile(archive), true);
                     saved.edit().putString("repository", repository).putString("ref", ref).apply();
-                    WebService.status = "GitHub sitesi güncellendi. Sunucuyu başlatabilirsiniz.";
+                    String message = "Site GitHub’dan indirildi ve aktarıldı. Sunucuyu başlatabilirsiniz.";
+                    WebService.status = message;
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        new AlertDialog.Builder(this).setTitle("Site güncellendi")
+                                .setMessage(message).setPositiveButton("Tamam", null).show();
+                    });
                 } finally {
                     if (!archive.delete()) Diagnostics.add("Geçici GitHub arşivi silinemedi");
                 }
