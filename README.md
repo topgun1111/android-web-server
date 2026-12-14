@@ -96,7 +96,7 @@ sınamayı sağlar. Site ve port ayarları kullanıcı hesabında saklanır.
 
 Ağ ve çalışma menüsünden isteğe bağlı yerel ağ erişimi, sistem tepsisi ve Windows
 oturum açılışında başlatma ayarlanabilir. Uzak yönetimli Cloudflare tüneli için
-Windows `cloudflared.exe` dosyasını seçin ve Cloudflare'de belirlenen HTTPS adresi ile
+paketteki `cloudflared.exe` dosyasını kullanın ve Cloudflare'de belirlenen HTTPS adresi ile
 tünel anahtarını girin. Anahtar oturum boyunca çalıştırıcıya aktarılır, diske yazılmaz.
 Sürüm menüsü GitHub'dan güncelleme arar, kurulum dosyasının SHA-256 değerini kontrol eder
 ve kullanıcı onayından sonra kurulum sihirbazını açar.

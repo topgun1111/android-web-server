@@ -51,6 +51,16 @@ try {
     # The build machine's PHP configuration may refer to paths outside the package.
     Remove-Item -LiteralPath (Join-Path $runtime 'php.ini') -ErrorAction SilentlyContinue
     Copy-Item -LiteralPath (Join-Path $repo 'windows\rust-web-server.ini') -Destination $runtime
+    $cloudflared = Join-Path $stage 'cloudflared.exe'
+    $cloudflaredVersion = '2026.12.0'
+    $cloudflaredHash = 'd0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba'
+    Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/download/$cloudflaredVersion/cloudflared-windows-amd64.exe" -OutFile $cloudflared
+    if ((Get-FileHash -LiteralPath $cloudflared -Algorithm SHA256).Hash -ne $cloudflaredHash) {
+        throw 'Cloudflared SHA-256 verification failed.'
+    }
+    Invoke-WebRequest -Uri "https://raw.githubusercontent.com/cloudflare/cloudflared/$cloudflaredVersion/LICENSE" -OutFile (Join-Path $stage 'cloudflared-license.txt')
+    & $cloudflared --version
+    if ($LASTEXITCODE -ne 0) { throw "Cloudflared launch failed: $LASTEXITCODE" }
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $OutputZip
 } finally {
     if (Test-Path -LiteralPath $stage) {

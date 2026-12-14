@@ -15,7 +15,7 @@ internal static class SiteArchiveSmoke
             var backup = Path.Combine(root, "backup.zip");
             var site = Path.Combine(root, "site");
             var restored = Path.Combine(root, "restored");
-            WriteZip(incoming, "index.php", "data/records.json");
+            WriteZip(incoming, "web/index.php", "web/data/records.json");
             SiteArchive.Import(incoming, site, null);
             var records = Path.Combine(site, "data", "records.json");
             File.WriteAllText(records, "keep this record");

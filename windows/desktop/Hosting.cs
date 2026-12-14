@@ -132,7 +132,7 @@ internal sealed partial class ServerWindow
         using (var dialog = new Form { Text = "Cloudflare tüneli", Width = 540, Height = 285,
             StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog })
         {
-            var binary = new TextBox { Left = 16, Top = 47, Width = 400 };
+            var binary = new TextBox { Left = 16, Top = 47, Width = 400, Text = Path.Combine(Package, "cloudflared.exe") };
             var select = new Button { Left = 423, Top = 45, Width = 80, Text = "Seç…" };
             var address = new TextBox { Left = 16, Top = 104, Width = 487 };
             var token = new TextBox { Left = 16, Top = 160, Width = 487, UseSystemPasswordChar = true };
@@ -160,7 +160,7 @@ internal sealed partial class ServerWindow
             try
             {
                 tunnelPort = AvailablePort(0, 1, IPAddress.Loopback);
-                var start = new ProcessStartInfo(binary.Text, "tunnel --metrics 127.0.0.1:" + tunnelPort + " run")
+                var start = new ProcessStartInfo(binary.Text, "tunnel --no-autoupdate --metrics 127.0.0.1:" + tunnelPort + " run")
                     { UseShellExecute = false, CreateNoWindow = true };
                 start.EnvironmentVariables["TUNNEL_TOKEN"] = token.Text.Trim();
                 tunnel = Process.Start(start);
