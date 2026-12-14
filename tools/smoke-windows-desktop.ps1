@@ -39,8 +39,16 @@ try {
     $site = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString())
     New-Item -ItemType Directory -Path $site | Out-Null
     Set-Content -LiteralPath (Join-Path $site 'index.php') -Value '<?php echo "desktop-fixture";' -Encoding ascii
-    $folder = Find-Control 'Site klasörü' ([Windows.Automation.ControlType]::Edit)
-    $folder.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($site)
+    $editCondition = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
+    $emptyEdits = @(
+        foreach ($edit in $window.FindAll([Windows.Automation.TreeScope]::Descendants, $editCondition)) {
+            $value = $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+            if ($value.Current.Value -eq '') { $value }
+        }
+    )
+    if ($emptyEdits.Count -ne 1) { throw "Expected one empty site folder field, found $($emptyEdits.Count)." }
+    $emptyEdits[0].SetValue($site)
     Invoke-Button 'Sunucuyu başlat'
     $online = $false
     $deadline = [DateTime]::UtcNow.AddSeconds(12)
