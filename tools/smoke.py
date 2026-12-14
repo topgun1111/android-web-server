@@ -1,5 +1,6 @@
 """Smoke-test the PHP runtime in a disposable Android emulator."""
 import http.cookiejar
+import os
 import re
 import subprocess
 import time
@@ -34,7 +35,9 @@ def adb(*args):
     return subprocess.check_output(["adb", *args], text=True, timeout=60)
 
 
-adb("install", "-g", "app/build/outputs/apk/debug/app-debug.apk")
+apk = "app/build/outputs/apk/debug/app-debug.apk"
+legacy_apk = os.environ.get("LEGACY_APK")
+adb("install", "-g", legacy_apk or apk)
 adb("shell", "run-as", PACKAGE, "mkdir", "-p", "files/site/data/sessions")
 digest = subprocess.check_output(
     ["php", "-r", 'echo password_hash("fixture-only", PASSWORD_BCRYPT, ["cost"=>12]);'], text=True
@@ -62,42 +65,59 @@ def tap(label):
     raise AssertionError(f"Button did not appear: {label}")
 
 
-tap("Başlat")
+def start_site():
+    tap("Başlat")
 
-deadline = time.monotonic() + 75
-while time.monotonic() < deadline:
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:8080/", timeout=2) as response:
-            assert response.read() == b"php-OK"
-        break
-    except OSError:
-        time.sleep(2)
-else:
-    adb("shell", "uiautomator", "dump", "/sdcard/server-smoke.xml")
-    xml = ET.fromstring(adb("shell", "cat", "/sdcard/server-smoke.xml"))
-    print([n.get("text") for n in xml.iter("node") if n.get("text")])
-    raise AssertionError("PHP did not serve the test page")
+    deadline = time.monotonic() + 75
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:8080/", timeout=2) as response:
+                assert response.read() == b"php-OK"
+            break
+        except OSError:
+            time.sleep(2)
+    else:
+        adb("shell", "uiautomator", "dump", "/sdcard/server-smoke.xml")
+        xml = ET.fromstring(adb("shell", "cat", "/sdcard/server-smoke.xml"))
+        print([n.get("text") for n in xml.iter("node") if n.get("text")])
+        raise AssertionError("PHP did not serve the test page")
+
+
+def stop_site():
+    tap("Durdur")
+    # Wait for the service and its old listener to stop before altering the router.
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        stopped = any(n.get("text", "").casefold() == "başlat" for n in screen().iter("node"))
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:8080/_android_server_check", timeout=1):
+                listener_closed = False
+        except urllib.error.HTTPError:
+            listener_closed = False
+        except OSError:
+            listener_closed = True
+        if stopped and listener_closed:
+            break
+        time.sleep(0.5)
+    else:
+        print("Shutdown UI:", [n.get("text") for n in screen().iter("node") if n.get("text")])
+        print("Processes:", adb("shell", "ps", "-A", "-o", "PID,PPID,PGID,NAME,ARGS"))
+        raise AssertionError("Old PHP listener did not stop")
+
+
+if legacy_apk:
+    start_site()
+    stop_site()
+    adb("install", "-r", apk)
+    assert adb("shell", "run-as", PACKAGE, "cat", "files/site/data/private.txt") == "fixture"
+    assert adb("shell", "run-as", PACKAGE, "cat", "files/site/data/password.hash") == digest
+    adb("shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
+    print("Legacy APK upgraded in place and preserved its site files")
+
+start_site()
 
 # A preserved runtime can contain the router from an earlier APK.
-tap("Durdur")
-# Wait for the service and its old listener to stop before altering the router.
-deadline = time.monotonic() + 15
-while time.monotonic() < deadline:
-    stopped = any(n.get("text", "").casefold() == "başlat" for n in screen().iter("node"))
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:8080/_android_server_check", timeout=1):
-            listener_closed = False
-    except urllib.error.HTTPError:
-        listener_closed = False
-    except OSError:
-        listener_closed = True
-    if stopped and listener_closed:
-        break
-    time.sleep(0.5)
-else:
-    print("Shutdown UI:", [n.get("text") for n in screen().iter("node") if n.get("text")])
-    print("Processes:", adb("shell", "ps", "-A", "-o", "PID,PPID,PGID,NAME,ARGS"))
-    raise AssertionError("Old PHP listener did not stop")
+stop_site()
 subprocess.run(["adb", "shell", "-T",
                 f"run-as {PACKAGE} tee files/runtime-1/router.php >/dev/null"],
                input="<?php echo 'stale router';", text=True, check=True)

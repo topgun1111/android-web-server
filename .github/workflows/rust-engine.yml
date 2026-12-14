@@ -62,8 +62,18 @@ jobs:
         with:
           packages: 'platform-tools ndk;27.2.12479018'
       - run: bash tools/runtime.sh
+      - name: Build the Legacy upgrade baseline
+        run: |
+          legacy="$RUNNER_TEMP/legacy"
+          git fetch --depth=1 origin 1639de30d8970d03ab515eb260ce3067bc7297c0
+          git worktree add --detach "$legacy" FETCH_HEAD
+          cp app/src/main/assets/runtime-*.rootfs app/src/main/assets/cloudflared-*.bin "$legacy/app/src/main/assets/"
+          cp -R app/src/main/jniLibs "$legacy/app/src/main/"
+          (cd "$legacy" && VERSION_CODE=1 gradle assembleDebug)
+          cp "$legacy/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/legacy-debug.apk"
+          echo "LEGACY_APK=$RUNNER_TEMP/legacy-debug.apk" >> "$GITHUB_ENV"
       - run: ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/27.2.12479018" bash tools/rust-android.sh
-      - run: gradle assembleDebug
+      - run: VERSION_CODE=2 gradle assembleDebug
       - name: Verify both runners are packaged
         run: |
           apk=app/build/outputs/apk/debug/app-debug.apk
