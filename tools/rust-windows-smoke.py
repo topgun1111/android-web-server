@@ -19,10 +19,15 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="rust web server ") as temp:
         root = Path(temp)
-        router = root / "router.php"
-        router.write_text(
+        router = Path("app/src/main/assets/router.php").resolve()
+        (root / "data").mkdir()
+        (root / "data" / "private.txt").write_text("private", encoding="utf-8")
+        (root / "homework.php").write_text("<?php echo 'homework';", encoding="utf-8")
+        (root / "save.php").write_text("<?php echo 'save';", encoding="utf-8")
+        (root / "style.css").write_text("body {}", encoding="utf-8")
+        (root / "index.php").write_text(
             "<?php\n"
-            "session_save_path(__DIR__);\n"
+            "session_save_path(__DIR__ . '/data');\n"
             "session_start();\n"
             "if ($_SERVER['REQUEST_METHOD'] === 'POST') {\n"
             "    session_regenerate_id(true);\n"
@@ -62,6 +67,19 @@ def main():
                     assert response.read() == b"signed-in"
                 with build_opener().open(address, timeout=2) as response:
                     assert response.read() == b"sign-in"
+                for route, expected in (
+                    ("3a/hmwrk/AbCdEf0123456789", b"homework"),
+                    ("api/save", b"save"),
+                    ("style.css", b"body {}"),
+                ):
+                    with browser.open(address + route, timeout=2) as response:
+                        assert response.read() == expected, route
+                try:
+                    browser.open(address + "data/private.txt", timeout=2).close()
+                except HTTPError as error:
+                    assert error.code == 404
+                else:
+                    raise AssertionError("Private fixture was served")
             finally:
                 if server.poll() is None:
                     server.communicate(b"\n", timeout=10)

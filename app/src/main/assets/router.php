@@ -9,24 +9,47 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && ($_SERVER['REQUEST_URI'] ?? 
 $uri = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH);
 $path = is_string($uri) ? rawurldecode($uri) : '';
 $deny = static function () { http_response_code(404); echo 'Not found'; };
-if ($path === '' || $path[0] !== '/' || preg_match('~(?:^|/)(?:\.[^/]*|data|sessions)(?:/|$)~i', $path)
-    || preg_match('~[\\\\\x00-\x1f]~', $path) || str_contains($path, '//')
-    || in_array($path, ['/config.php', '/session_debug.php', '/chat/msgs.json'], true)) {
+$windows = PHP_OS_FAMILY === 'Windows';
+$blocked = static function (string $route) use ($windows): bool {
+    if ($route === '' || $route[0] !== '/' || str_contains($route, '//')
+        || preg_match('~(?:^|/)(?:\.[^/]*|data|sessions)(?:/|$)~i', $route)
+        || preg_match('~[\\\\\x00-\x1f]~', $route)
+        || in_array(strtolower($route), ['/config.php', '/session_debug.php', '/chat/msgs.json'], true)) {
+        return true;
+    }
+    return $windows && (str_contains($route, ':') || str_contains($route, '~')
+        || preg_match('~[. ](?:/|$)~D', $route));
+};
+if ($blocked($path)) {
     $deny();
     return;
 }
 if ($path === '/api/save') $path = '/save.php';
 if (preg_match('~^/(?:[1-9][0-9]?[a-z]|c)/hmwrk/[A-Za-z0-9_-]{16}/?$~D', $path)) $path = '/homework.php';
-$file = realpath('/site' . $path);
+
+$documentRoot = $_SERVER['DOCUMENT_ROOT'] ?? '';
+$root = $documentRoot === '' ? false : realpath($documentRoot);
+if ($root === false || !is_dir($root)) {
+    $deny();
+    return;
+}
+$file = realpath(rtrim($root, '/\\') . $path);
 if ($file !== false && is_dir($file)) $file = realpath($file . '/index.php') ?: realpath($file . '/index.html');
-if ($file === false || !str_starts_with($file, '/site/') || !is_file($file)) {
+$normalize = static fn(string $value): string => $windows ? str_replace('\\', '/', $value) : $value;
+$prefix = rtrim($normalize($root), '/') . '/';
+$normalizedFile = $file === false ? '' : $normalize($file);
+$inside = $windows
+    ? strncasecmp($normalizedFile, $prefix, strlen($prefix)) === 0
+    : str_starts_with($normalizedFile, $prefix);
+$scriptPath = '/' . substr($normalizedFile, strlen($prefix));
+if (!$inside || $blocked($scriptPath) || !is_file($file)) {
     $deny();
     return;
 }
 $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
 $method = $_SERVER['REQUEST_METHOD'];
 if (!in_array($method, ['GET', 'HEAD', 'POST'], true)) $method = 'OTHER';
-$route = $file === '/site/portal.php' ? 'portal' : ($ext === 'php' ? 'php' : 'static');
+$route = $scriptPath === '/portal.php' ? 'portal' : ($ext === 'php' ? 'php' : 'static');
 $started = hrtime(true);
 $requestId = bin2hex(random_bytes(4));
 if ($method === 'POST') error_log("[AWS] $method $route başladı #$requestId");
@@ -37,7 +60,7 @@ register_shutdown_function(static function () use ($method, $route, $started, $r
 });
 if ($ext === 'php') {
     $_SERVER['SCRIPT_FILENAME'] = $file;
-    $_SERVER['SCRIPT_NAME'] = $_SERVER['PHP_SELF'] = substr($file, 5);
+    $_SERVER['SCRIPT_NAME'] = $_SERVER['PHP_SELF'] = $scriptPath;
     require $file;
     return;
 }
