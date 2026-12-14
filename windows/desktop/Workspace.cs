@@ -53,6 +53,8 @@ internal sealed partial class ServerWindow
             {
                 key.SetValue("Site", site.Text);
                 key.SetValue("Port", (int)port.Value);
+                if (useLan != null) key.SetValue("Lan", useLan.Checked ? 1 : 0);
+                if (useTray != null) key.SetValue("Tray", useTray.Checked ? 1 : 0);
             }
         }
         catch (Exception error) { Record("Ayarlar kaydedilemedi: " + error.GetType().Name); }

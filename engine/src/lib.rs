@@ -40,6 +40,7 @@ pub fn native_php(
     root: &Path,
     port: u16,
     router: &Path,
+    bind: Ipv4Addr,
 ) -> io::Result<(Command, SocketAddrV4)> {
     if port == 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "port must be nonzero"));
@@ -56,7 +57,7 @@ pub fn native_php(
         ));
     }
 
-    let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+    let address = SocketAddrV4::new(bind, port);
     let mut command = Command::new(php);
     command
         .current_dir(&root)

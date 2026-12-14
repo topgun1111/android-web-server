@@ -1,5 +1,6 @@
 use std::env;
 use std::io;
+use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -9,11 +10,17 @@ use web_server_engine::{native_php, Server};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let [php, site, router, port] = args.as_slice() else {
-        return Err("usage: web-server-windows <php.exe> <site directory> <router.php> <port>".into());
+    let usage = "usage: web-server-windows <php.exe> <site directory> <router.php> <port> [--lan]";
+    let [php, site, router, port, options @ ..] = args.as_slice() else {
+        return Err(usage.into());
+    };
+    let bind = match options {
+        [] => Ipv4Addr::LOCALHOST,
+        [option] if option == "--lan" => Ipv4Addr::UNSPECIFIED,
+        _ => return Err(usage.into()),
     };
     let port = port.to_str().ok_or("expected a numeric port")?.parse()?;
-    let (mut command, address) = native_php(Path::new(php), Path::new(site), port, Path::new(router))?;
+    let (mut command, address) = native_php(Path::new(php), Path::new(site), port, Path::new(router), bind)?;
     let mut server = Server::start(&mut command)?;
 
     eprintln!("PHP address: http://{address}/ . Press Enter to stop.");

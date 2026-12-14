@@ -93,6 +93,7 @@ internal sealed partial class ServerWindow : Form
         FormClosing += CloseWindow;
         FormClosed += delegate { SaveSettings(); };
         AddWorkspaceMenu();
+        AddHostingMenu();
         UpdateControls();
     }
 
@@ -140,11 +141,13 @@ internal sealed partial class ServerWindow : Form
         }
         try
         {
+            if (port.Value == 8080)
+                port.Value = AvailablePort(8080, 10, useLan.Checked ? System.Net.IPAddress.Any : System.Net.IPAddress.Loopback);
             var root = new DirectoryInfo(folder).FullName;
             var php = Path.Combine(Package, "php", "php.exe");
             var router = Path.Combine(Package, "router.php");
             var start = new ProcessStartInfo(Path.Combine(Package, "web-server-windows.exe"),
-                Quote(php) + " " + Quote(root) + " " + Quote(router) + " " + port.Value)
+                Quote(php) + " " + Quote(root) + " " + Quote(router) + " " + port.Value + (useLan.Checked ? " --lan" : ""))
             {
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardInput = true, RedirectStandardError = true
@@ -183,7 +186,13 @@ internal sealed partial class ServerWindow : Form
             ShowError(message);
             return;
         }
-        if (ready) return;
+        if (ready)
+        {
+            probing = true;
+            try { await CheckTunnel(); }
+            finally { probing = false; }
+            return;
+        }
         probing = true;
         try
         {
@@ -209,6 +218,7 @@ internal sealed partial class ServerWindow : Form
         if (server == null || changing) return;
         changing = true;
         UpdateControls();
+        StopTunnel();
         var current = server;
         try
         {
@@ -227,6 +237,7 @@ internal sealed partial class ServerWindow : Form
 
     private void ResetServer()
     {
+        StopTunnel();
         Record("PHP kapandı");
         monitor.Stop();
         server.Dispose();
@@ -238,6 +249,12 @@ internal sealed partial class ServerWindow : Form
 
     private async void CloseWindow(object sender, FormClosingEventArgs args)
     {
+        if (!exiting && useTray.Checked && args.CloseReason == CloseReason.UserClosing)
+        {
+            args.Cancel = true;
+            HideToTray();
+            return;
+        }
         if (changing && server == null) { args.Cancel = true; return; }
         if (server == null) return;
         args.Cancel = true;

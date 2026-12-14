@@ -32,5 +32,16 @@ Source: "{#PackageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 [Icons]
 Name: "{autoprograms}\Rust Web Server"; Filename: "{app}\Rust Web Server.exe"
 
+[Code]
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Entry: String;
+begin
+  if CurUninstallStep = usUninstall then
+    if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'RustWebServer', Entry) then
+      if CompareText(Entry, '"' + ExpandConstant('{app}\Rust Web Server.exe') + '" --tray') = 0 then
+        RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'RustWebServer');
+end;
+
 [Run]
 Filename: "{app}\Rust Web Server.exe"; Description: "Rust Web Server uygulamasını aç"; Flags: nowait postinstall skipifsilent

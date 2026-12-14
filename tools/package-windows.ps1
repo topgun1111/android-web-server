@@ -23,9 +23,9 @@ try {
     $desktop = Join-Path $stage 'Rust Web Server.exe'
     $source = Join-Path $repo 'windows\desktop\Program.cs'
     $sourceDirectory = Split-Path $source -Parent
-    $workspace = Join-Path $sourceDirectory 'Workspace.cs'
+    $sources = @(Get-ChildItem -LiteralPath $sourceDirectory -Filter '*.cs' -File | ForEach-Object FullName)
     $framework = Split-Path $reference -Parent
-    & $compiler /nologo /target:winexe /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/reference:$reference" "/reference:$framework\System.IO.Compression.dll" "/reference:$framework\System.IO.Compression.FileSystem.dll" "/out:$desktop" $source $workspace
+    & $compiler /nologo /target:winexe /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/reference:$reference" "/reference:$framework\System.IO.Compression.dll" "/reference:$framework\System.IO.Compression.FileSystem.dll" "/out:$desktop" @sources
     if ($LASTEXITCODE -ne 0) { throw "Windows desktop build failed: $LASTEXITCODE" }
     Copy-Item -LiteralPath (Join-Path $repo 'app\src\main\assets\router.php') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $repo 'windows\start-server.cmd') -Destination $stage
