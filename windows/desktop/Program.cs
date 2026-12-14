@@ -6,7 +6,7 @@ using System.Net.Http;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-internal sealed class ServerWindow : Form
+internal sealed partial class ServerWindow : Form
 {
     private static readonly Color Ink = Color.FromArgb(20, 35, 50);
     private static readonly Color Muted = Color.FromArgb(73, 91, 109);
@@ -46,14 +46,15 @@ internal sealed class ServerWindow : Form
         Font = new Font("Segoe UI", 10);
         ForeColor = Ink;
         BackColor = Canvas;
-        ClientSize = new Size(640, 395);
+        ClientSize = new Size(640, 420);
         MinimumSize = new Size(580, 430);
 
-        var header = new Panel { Dock = DockStyle.Top, Height = 102, BackColor = Ink };
+        var header = new Panel { Top = 24, Width = 640, Height = 102, BackColor = Ink,
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
         header.Controls.Add(MakeLabel("Rust Web Server", 28, 16, 540, 43, 25, Color.White, true));
         header.Controls.Add(MakeLabel("Yerel PHP sunucusu", 30, 64, 540, 25, 10, Color.FromArgb(188, 211, 222), false));
 
-        var card = new Panel { Left = 28, Top = 124, Width = 584, Height = 236, BackColor = Color.White,
+        var card = new Panel { Left = 28, Top = 148, Width = 584, Height = 236, BackColor = Color.White,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
         card.Controls.Add(MakeLabel("Site klasörü", 20, 16, 260, 25, 10, Ink, true));
         site.SetBounds(20, 48, 412, 29);
@@ -90,6 +91,8 @@ internal sealed class ServerWindow : Form
 
         monitor.Tick += async delegate { await CheckServer(); };
         FormClosing += CloseWindow;
+        FormClosed += delegate { SaveSettings(); };
+        AddWorkspaceMenu();
         UpdateControls();
     }
 
@@ -149,9 +152,14 @@ internal sealed class ServerWindow : Form
             server = Process.Start(start);
             lastLog = null;
             server.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs line) {
-                if (line.Data != null) lastLog = line.Data;
+                if (line.Data == null) return;
+                lastLog = line.Data;
+                var marker = line.Data.IndexOf("[AWS] ", StringComparison.Ordinal);
+                if (marker >= 0) Record(line.Data.Substring(marker + 6));
             };
             server.BeginErrorReadLine();
+            Record("PHP başlatıldı");
+            SaveSettings();
             startupDeadline = DateTime.UtcNow.AddSeconds(12);
             monitor.Start();
             UpdateControls();
@@ -219,6 +227,7 @@ internal sealed class ServerWindow : Form
 
     private void ResetServer()
     {
+        Record("PHP kapandı");
         monitor.Stop();
         server.Dispose();
         server = null;
@@ -229,6 +238,7 @@ internal sealed class ServerWindow : Form
 
     private async void CloseWindow(object sender, FormClosingEventArgs args)
     {
+        if (changing && server == null) { args.Cancel = true; return; }
         if (server == null) return;
         args.Cancel = true;
         if (changing) return;
