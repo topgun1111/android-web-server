@@ -150,13 +150,16 @@ internal static class SiteArchive
         var parent = Path.GetDirectoryName(destination);
         Directory.CreateDirectory(parent);
         var stage = Path.Combine(parent, Guid.NewGuid().ToString("N"));
-        var rollback = stage + ".old";
+        var rollback = destination + ".previous";
+        if (!Directory.Exists(destination) && Directory.Exists(rollback)) Directory.Move(rollback, destination);
         Directory.CreateDirectory(stage);
         try
         {
             using (var zip = ZipFile.OpenRead(archive))
             {
                 long size = 0;
+                long extracted = 0;
+                var buffer = new byte[65536];
                 if (zip.Entries.Count > 30000) throw new IOException("ZIP içinde çok fazla dosya var.");
                 foreach (var entry in zip.Entries)
                 {
@@ -172,18 +175,33 @@ internal static class SiteArchive
                     else
                     {
                         Directory.CreateDirectory(Path.GetDirectoryName(target));
-                        entry.ExtractToFile(target, false);
+                        using (var input = entry.Open())
+                        using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write))
+                        {
+                            int count;
+                            while ((count = input.Read(buffer, 0, buffer.Length)) != 0)
+                            {
+                                extracted = checked(extracted + count);
+                                if (extracted > 2L * 1024 * 1024 * 1024)
+                                    throw new IOException("Açılmış ZIP 2 GB sınırını aşıyor.");
+                                output.Write(buffer, 0, count);
+                            }
+                        }
                     }
                 }
             }
-            if (!File.Exists(Path.Combine(stage, "index.php")) && !File.Exists(Path.Combine(stage, "portal.php"))
-                    && !File.Exists(Path.Combine(stage, "index.html")))
+            var candidate = stage;
+            var contents = Directory.GetFileSystemEntries(stage);
+            if (contents.Length == 1 && Directory.Exists(contents[0])) candidate = contents[0];
+            if (!File.Exists(Path.Combine(candidate, "index.php")) && !File.Exists(Path.Combine(candidate, "portal.php"))
+                    && !File.Exists(Path.Combine(candidate, "index.html")))
                 throw new IOException("ZIP kökünde index.php, portal.php veya index.html bulunamadı.");
             if (Directory.Exists(previous))
                 foreach (var item in Records)
-                    CopyRecord(Path.Combine(previous, item), Path.Combine(stage, item));
+                    CopyRecord(Path.Combine(previous, item), Path.Combine(candidate, item));
+            if (Directory.Exists(rollback)) Directory.Delete(rollback, true);
             if (Directory.Exists(destination)) Directory.Move(destination, rollback);
-            try { Directory.Move(stage, destination); }
+            try { Directory.Move(candidate, destination); }
             catch
             {
                 if (Directory.Exists(rollback)) Directory.Move(rollback, destination);
@@ -197,7 +215,7 @@ internal static class SiteArchive
     private static bool IsDeviceName(string part)
     {
         var stem = part.Split('.')[0].TrimEnd(' ').ToUpperInvariant();
-        return stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL"
+        return stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" || stem == "CONIN$" || stem == "CONOUT$"
             || ((stem.StartsWith("COM") || stem.StartsWith("LPT")) && stem.Length == 4
                 && "0123456789¹²³".IndexOf(stem[3]) >= 0);
     }

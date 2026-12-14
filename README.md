@@ -90,7 +90,7 @@ Rust dalından sürüm yayımlamak için `rust-release-version.txt` dosyasındak
 ### Windows site yönetimi
 
 Site menüsünden bir ZIP aktarabilir, yedek alabilir veya yedeği geri yükleyebilirsiniz.
-ZIP'in kökünde `index.php`, `portal.php` veya `index.html` olmalıdır. Normal aktarım
+ZIP'in kökünde veya içindeki tek üst klasörde `index.php`, `portal.php` veya `index.html` olmalıdır. Normal aktarım
 mevcut kayıt klasörlerini korur. Tanılama menüsü olayları kopyalamayı ve PHP bağlantısını
 sınamayı sağlar. Site ve port ayarları kullanıcı hesabında saklanır.
 
