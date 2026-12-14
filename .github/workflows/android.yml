@@ -1,7 +1,7 @@
 name: Android server build
 on:
   push:
-    branches: [main]
+    branches: [main, legacy]
   workflow_dispatch:
     inputs:
       release_version:
