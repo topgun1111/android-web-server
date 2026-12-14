@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$PhpDirectory,
-    [Parameter(Mandatory)][string]$OutputZip
+    [Parameter(Mandatory)][string]$OutputZip,
+    [switch]$VerifyArchives
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,6 +36,15 @@ try {
     & $compiler /nologo /target:winexe /codepage:65001 @references "/out:$desktop" @sources $versionSource
     if ($LASTEXITCODE -ne 0) { throw "Windows desktop build failed: $LASTEXITCODE" }
     Remove-Item -LiteralPath $versionSource
+    if ($VerifyArchives) {
+        $archiveTest = Join-Path $stage 'archive-test.exe'
+        $testSource = Join-Path $repo 'tools\SiteArchiveSmoke.cs'
+        & $compiler /nologo /target:exe /codepage:65001 /main:SiteArchiveSmoke @references "/out:$archiveTest" @sources $testSource
+        if ($LASTEXITCODE -ne 0) { throw "Windows archive test build failed: $LASTEXITCODE" }
+        & $archiveTest
+        if ($LASTEXITCODE -ne 0) { throw "Windows archive test failed: $LASTEXITCODE" }
+        Remove-Item -LiteralPath $archiveTest
+    }
     Copy-Item -LiteralPath (Join-Path $repo 'app\src\main\assets\router.php') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $repo 'windows\start-server.cmd') -Destination $stage
     $runtime = Join-Path $stage 'php'

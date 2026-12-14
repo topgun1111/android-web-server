@@ -56,7 +56,7 @@ jobs:
           $zip = Join-Path $env:RUNNER_TEMP 'web-server-windows.zip'
           $portable = Join-Path $env:RUNNER_TEMP 'portable windows'
           $phpDirectory = Split-Path (Get-Command php.exe).Source -Parent
-          ./tools/package-windows.ps1 -PhpDirectory $phpDirectory -OutputZip $zip
+          ./tools/package-windows.ps1 -PhpDirectory $phpDirectory -OutputZip $zip -VerifyArchives
           Expand-Archive -LiteralPath $zip -DestinationPath $portable
           $env:SERVER_EXE = Join-Path $portable 'web-server-windows.exe'
           $env:SERVER_PHP = Join-Path $portable 'php/php.exe'
@@ -84,10 +84,15 @@ jobs:
           & $iscc "/DVersion=$env:RELEASE_VERSION" "/DPackageDir=$portable" "/DOutputDir=$env:RUNNER_TEMP" windows/installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installArguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="' + $destination + '"'
-          foreach ($attempt in 1..2) {
-            $process = Start-Process -FilePath $installer -ArgumentList $installArguments -PassThru -Wait
+          $baseline = Join-Path $env:RUNNER_TEMP 'rust-0.2.0-setup.exe'
+          gh release download rust-v0.2.0 --pattern 'rust-web-server-windows-x64-setup.exe' --output $baseline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($setup in @($baseline, $installer)) {
+            $process = Start-Process -FilePath $setup -ArgumentList $installArguments -PassThru -Wait
             if ($process.ExitCode -ne 0) { throw "Windows Setup failed: $($process.ExitCode)" }
           }
+          $installedVersion = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $destination 'Rust Web Server.exe')).Version
+          if ($installedVersion.ToString(3) -ne $env:RELEASE_VERSION) { throw "Unexpected installed version: $installedVersion" }
           ./tools/smoke-windows-desktop.ps1 -PackageDirectory $destination
           gh release upload $env:RELEASE_TAG $installer (Join-Path $env:RUNNER_TEMP 'web-server-windows.zip') --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

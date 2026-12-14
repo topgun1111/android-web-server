@@ -19,7 +19,7 @@ internal sealed partial class ServerWindow
     private const long MaximumInstallerSize = 250L * 1024 * 1024;
     private bool checkingUpdates;
 
-    private sealed class Release
+    public sealed class Release
     {
         public string tag_name { get; set; }
         public bool draft { get; set; }
@@ -27,7 +27,7 @@ internal sealed partial class ServerWindow
         public List<Asset> assets { get; set; }
     }
 
-    private sealed class Asset
+    public sealed class Asset
     {
         public string name { get; set; }
         public string digest { get; set; }

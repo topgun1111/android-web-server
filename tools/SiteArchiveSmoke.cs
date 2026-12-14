@@ -1,0 +1,61 @@
+using System;
+using System.IO;
+using System.IO.Compression;
+
+internal static class SiteArchiveSmoke
+{
+    public static void Main()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "rust-site-smoke-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var incoming = Path.Combine(root, "incoming.zip");
+            var malicious = Path.Combine(root, "invalid.zip");
+            var backup = Path.Combine(root, "backup.zip");
+            var site = Path.Combine(root, "site");
+            var restored = Path.Combine(root, "restored");
+            WriteZip(incoming, "index.php", "data/records.json");
+            SiteArchive.Import(incoming, site, null);
+            var records = Path.Combine(site, "data", "records.json");
+            File.WriteAllText(records, "keep this record");
+            var sessions = Path.Combine(site, "data", "sessions");
+            Directory.CreateDirectory(sessions);
+            File.WriteAllText(Path.Combine(sessions, "fixture"), "session");
+            File.WriteAllText(Path.Combine(site, "data", "qr_tokens.json"), "private");
+            SiteArchive.Import(incoming, site, site);
+            Assert(File.ReadAllText(records) == "keep this record", "Site update lost records.");
+            SiteArchive.Backup(site, backup);
+            using (var zip = ZipFile.OpenRead(backup))
+            {
+                Assert(zip.GetEntry("data/records.json") != null, "ZIP backup lost records.");
+                Assert(zip.GetEntry("data/sessions/fixture") == null, "ZIP backup included sessions.");
+                Assert(zip.GetEntry("data/qr_tokens.json") == null, "ZIP backup included temporary tokens.");
+            }
+            SiteArchive.Import(backup, restored, null);
+            Assert(File.ReadAllText(Path.Combine(restored, "data", "records.json")) == "keep this record",
+                "Restored data differs from the original.");
+            WriteZip(malicious, "../escaped.txt");
+            bool rejected = false;
+            try { SiteArchive.Import(malicious, site, null); }
+            catch (IOException) { rejected = true; }
+            Assert(rejected && !File.Exists(Path.Combine(root, "escaped.txt")) && File.Exists(records),
+                "Invalid ZIP did not leave the previous site intact.");
+            Console.WriteLine("ZIP import, record preservation, backup, restore and invalid ZIP protection passed.");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static void WriteZip(string path, params string[] names)
+    {
+        using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
+            foreach (var name in names)
+                using (var writer = new StreamWriter(zip.CreateEntry(name).Open()))
+                    writer.Write("fixture");
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}
