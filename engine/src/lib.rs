@@ -46,8 +46,9 @@ pub fn native_php(
     }
 
     let php = php.canonicalize()?;
-    let root = root.canonicalize()?;
-    let router = router.canonicalize()?;
+    let root = std::path::absolute(root)?;
+    // PHP on Windows cannot open the verbatim paths produced by canonicalize.
+    let router = std::path::absolute(router)?;
     if !php.is_file() || !root.is_dir() || !router.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
