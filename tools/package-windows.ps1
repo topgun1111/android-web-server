@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][string]$PhpDirectory,
     [Parameter(Mandatory)][string]$OutputZip,
-    [switch]$VerifyArchives
+    [switch]$VerifyArchives,
+    [switch]$VerifyReleaseDownload
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,15 +35,20 @@ try {
         "/reference:$framework\System.IO.Compression.dll", "/reference:$framework\System.IO.Compression.FileSystem.dll")
     & $compiler /nologo /target:winexe /codepage:65001 @references "/out:$desktop" @sources $versionSource
     if ($LASTEXITCODE -ne 0) { throw "Windows desktop build failed: $LASTEXITCODE" }
+    $runtimeConfig = Join-Path $sourceDirectory 'app.config'
+    Copy-Item -LiteralPath $runtimeConfig -Destination ($desktop + '.config')
     Remove-Item -LiteralPath $versionSource
     if ($VerifyArchives) {
         $archiveTest = Join-Path $stage 'archive-test.exe'
         $testSource = Join-Path $repo 'tools\SiteArchiveSmoke.cs'
         & $compiler /nologo /target:exe /codepage:65001 /main:SiteArchiveSmoke @references "/out:$archiveTest" @sources $testSource
         if ($LASTEXITCODE -ne 0) { throw "Windows archive test build failed: $LASTEXITCODE" }
-        & $archiveTest
+        Copy-Item -LiteralPath $runtimeConfig -Destination ($archiveTest + '.config')
+        $smokeArguments = @()
+        if ($VerifyReleaseDownload) { $smokeArguments += '--verify-release-download' }
+        & $archiveTest @smokeArguments
         if ($LASTEXITCODE -ne 0) { throw "Windows archive test failed: $LASTEXITCODE" }
-        Remove-Item -LiteralPath $archiveTest
+        Remove-Item -LiteralPath $archiveTest, ($archiveTest + '.config')
     }
     Copy-Item -LiteralPath (Join-Path $repo 'app\src\main\assets\router.php') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $repo 'windows\start-server.cmd') -Destination $stage

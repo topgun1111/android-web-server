@@ -47,34 +47,20 @@ internal sealed partial class ServerWindow
         checkingUpdates = true;
         try
         {
-            using (var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = true })
-                { Timeout = TimeSpan.FromMinutes(2) })
+            using (var client = GitHubNetwork.Create(true, TimeSpan.FromMinutes(2)))
             {
-                client.DefaultRequestHeaders.UserAgent.ParseAdd("Rust-Web-Server-Windows");
-                var body = await client.GetStringAsync(ReleaseEndpoint);
-                var releases = new JavaScriptSerializer().Deserialize<List<Release>>(body);
                 var current = Assembly.GetExecutingAssembly().GetName().Version;
-                var candidate = releases.Where(r => !r.draft && !r.prerelease
-                        && r.tag_name != null && Regex.IsMatch(r.tag_name, @"\Arust-v[0-9]+\.[0-9]+\.[0-9]+\z")
-                        && r.assets != null && r.assets.Any(a => a.name == SetupFilename))
-                    .OrderByDescending(r => new Version(r.tag_name.Substring(6) + ".0"))
-                    .FirstOrDefault(r => new Version(r.tag_name.Substring(6) + ".0") > current);
+                var candidate = await FindUpdate(client, current);
                 if (candidate == null)
                 {
                     MessageBox.Show(this, "Daha yeni bir sürüm bulunamadı.", "Rust Web Server");
                     return;
                 }
-                var asset = candidate.assets.Single(a => a.name == SetupFilename);
-                if (asset.size < 1 || asset.size > MaximumInstallerSize || asset.digest == null
-                        || !Regex.IsMatch(asset.digest, @"\Asha256:[0-9a-fA-F]{64}\z"))
-                    throw new IOException("Yayın dosyasının boyutu veya SHA-256 bilgisi geçersiz.");
                 var answer = MessageBox.Show(this, "Yeni sürüm: " + candidate.tag_name.Substring(6)
                     + ". Kurulum dosyası indirilecek ve sunucu güvenli biçimde durdurulacak.",
                     "Windows güncellemesi", MessageBoxButtons.OKCancel);
                 if (answer != DialogResult.OK) return;
 
-                var download = "https://github.com/topgun1111/android-web-server/releases/download/"
-                    + candidate.tag_name + "/" + SetupFilename;
                 var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "Rust Web Server", "updates", candidate.tag_name, Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(directory);
@@ -82,7 +68,7 @@ internal sealed partial class ServerWindow
                 bool launched = false;
                 try
                 {
-                    await DownloadInstaller(client, download, asset, target);
+                    await DownloadInstaller(client, candidate, target);
                     if (server != null) await StopServer();
                     if (server != null) throw new IOException("Sunucu kapanmadı. Güncelleme başlatılmadı.");
                     Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
@@ -93,16 +79,47 @@ internal sealed partial class ServerWindow
                 finally { if (!launched) Directory.Delete(directory, true); }
             }
         }
-        catch (Exception error) { ShowError(error.Message); }
+        catch (Exception error)
+        {
+            string message = GitHubNetwork.Failure(error, "GitHub güncelleme bağlantısı");
+            Record(message);
+            ShowError(message);
+        }
         finally { checkingUpdates = false; }
     }
 
-    private static async Task DownloadInstaller(HttpClient client, string url, Asset asset, string target)
+    internal static async Task<Release> FindUpdate(HttpClient client, Version current)
     {
-        using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2)))
+        using (var response = await client.GetAsync(ReleaseEndpoint))
+        {
+            GitHubNetwork.CheckStatus(response, "GitHub sürüm listesi");
+            var body = await response.Content.ReadAsStringAsync();
+            var releases = new JavaScriptSerializer().Deserialize<List<Release>>(body);
+            return releases.Where(r => !r.draft && !r.prerelease
+                    && r.tag_name != null && Regex.IsMatch(r.tag_name, @"\Arust-v[0-9]+\.[0-9]+\.[0-9]+\z")
+                    && r.assets != null && r.assets.Any(a => a.name == SetupFilename))
+                .OrderByDescending(r => new Version(r.tag_name.Substring(6) + ".0"))
+                .FirstOrDefault(r => new Version(r.tag_name.Substring(6) + ".0") > current);
+        }
+    }
+
+    internal static Asset InstallerAsset(Release release)
+    {
+        var asset = release.assets.Single(a => a.name == SetupFilename);
+        if (asset.size < 1 || asset.size > MaximumInstallerSize || asset.digest == null
+                || !Regex.IsMatch(asset.digest, @"\Asha256:[0-9a-fA-F]{64}\z"))
+            throw new IOException("Yayın dosyasının boyutu veya SHA-256 bilgisi geçersiz.");
+        return asset;
+    }
+
+    internal static async Task DownloadInstaller(HttpClient client, Release release, string target)
+    {
+        var asset = InstallerAsset(release);
+        var url = "https://github.com/topgun1111/android-web-server/releases/download/" + release.tag_name + "/" + SetupFilename;
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10)))
         using (var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeout.Token))
         {
-            response.EnsureSuccessStatusCode();
+            GitHubNetwork.CheckStatus(response, "GitHub kurulum dosyası");
             var length = response.Content.Headers.ContentLength;
             if (length.HasValue && length.Value != asset.size)
                 throw new IOException("Güncelleme dosyası beklenen boyutta değil.");

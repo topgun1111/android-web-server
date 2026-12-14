@@ -56,7 +56,8 @@ jobs:
           $zip = Join-Path $env:RUNNER_TEMP 'web-server-windows.zip'
           $portable = Join-Path $env:RUNNER_TEMP 'portable windows'
           $phpDirectory = Split-Path (Get-Command php.exe).Source -Parent
-          ./tools/package-windows.ps1 -PhpDirectory $phpDirectory -OutputZip $zip -VerifyArchives
+          $releaseBuild = "${{ needs.release-plan.outputs.tag }}" -ne ""
+          ./tools/package-windows.ps1 -PhpDirectory $phpDirectory -OutputZip $zip -VerifyArchives -VerifyReleaseDownload:$releaseBuild
           Expand-Archive -LiteralPath $zip -DestinationPath $portable
           $env:SERVER_EXE = Join-Path $portable 'web-server-windows.exe'
           $env:SERVER_PHP = Join-Path $portable 'php/php.exe'
@@ -88,8 +89,8 @@ jobs:
           & $iscc "/DVersion=$env:RELEASE_VERSION" "/DPackageDir=$portable" "/DOutputDir=$env:RUNNER_TEMP" windows/installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installArguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="' + $destination + '"'
-          $baseline = Join-Path $env:RUNNER_TEMP 'rust-0.2.0-setup.exe'
-          gh release download rust-v0.2.0 --pattern 'rust-web-server-windows-x64-setup.exe' --output $baseline
+          $baseline = Join-Path $env:RUNNER_TEMP 'rust-0.4.0-setup.exe'
+          gh release download rust-v0.4.0 --pattern 'rust-web-server-windows-x64-setup.exe' --output $baseline
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($setup in @($baseline, $installer)) {
             $process = Start-Process -FilePath $setup -ArgumentList $installArguments -PassThru -Wait

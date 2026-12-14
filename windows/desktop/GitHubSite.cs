@@ -72,7 +72,12 @@ internal sealed partial class ServerWindow
             Record("GitHub sitesi güncellendi: " + repository);
             MessageBox.Show(this, "Site güncellendi. Sunucuyu başlatabilirsiniz.", "GitHub");
         }
-        catch (Exception error) { ShowError(error is HttpRequestException ? "GitHub bağlantısı başarısız." : error.Message); }
+        catch (Exception error)
+        {
+            string message = GitHubNetwork.Failure(error, "GitHub site aktarımı");
+            Record(message);
+            ShowError(message);
+        }
         finally
         {
             try { File.Delete(archive); }
@@ -104,16 +109,14 @@ internal static class GitHubSite
         var endpoint = "https://api.github.com/repos/" + repository + "/zipball";
         if (branch.Length != 0) endpoint += "/" + Uri.EscapeDataString(branch);
         using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(20)))
-        using (var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
-            { Timeout = TimeSpan.FromSeconds(45) })
+        using (var client = GitHubNetwork.Create(false, TimeSpan.FromSeconds(45)))
         {
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("Rust-Web-Server");
             Uri archive;
             using (var request = new HttpRequestMessage(HttpMethod.Get, endpoint))
             {
                 request.Headers.Accept.ParseAdd("application/vnd.github+json");
                 if (token.Length != 0) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-                using (var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token))
+                using (var response = await SendArchiveRequest(client, request, "GitHub depo bağlantısı", timeout.Token))
                 {
                     if (response.StatusCode != HttpStatusCode.Found)
                         throw new IOException("GitHub depo arşivini vermedi (HTTP " + (int)response.StatusCode + "). Depoyu, dalı ve erişim iznini kontrol edin.");
@@ -124,9 +127,10 @@ internal static class GitHubSite
                 !archive.Host.Equals("codeload.github.com", StringComparison.OrdinalIgnoreCase) ||
                 archive.UserInfo.Length != 0 || archive.Port != 443)
                 throw new IOException("GitHub arşiv adresi doğrulanamadı.");
-            using (var response = await client.GetAsync(archive, HttpCompletionOption.ResponseHeadersRead, timeout.Token))
+            using (var request = new HttpRequestMessage(HttpMethod.Get, archive))
+            using (var response = await SendArchiveRequest(client, request, "GitHub ZIP indirme", timeout.Token))
             {
-                if (!response.IsSuccessStatusCode) throw new IOException("GitHub ZIP dosyası indirilemedi.");
+                GitHubNetwork.CheckStatus(response, "GitHub ZIP indirme");
                 if (response.Content.Headers.ContentLength > MaxArchive)
                     throw new IOException("GitHub ZIP dosyası 2 GB sınırını aşıyor.");
                 using (var input = await response.Content.ReadAsStreamAsync())
@@ -144,5 +148,12 @@ internal static class GitHubSite
                 }
             }
         }
+    }
+    private static async Task<HttpResponseMessage> SendArchiveRequest(HttpClient client,
+        HttpRequestMessage request, string stage, CancellationToken token)
+    {
+        try { return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token); }
+        catch (HttpRequestException error) { throw new IOException(GitHubNetwork.Failure(error, stage)); }
+        catch (TaskCanceledException error) { throw new IOException(GitHubNetwork.Failure(error, stage)); }
     }
 }

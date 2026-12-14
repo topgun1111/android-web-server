@@ -4,7 +4,7 @@ using System.IO.Compression;
 
 internal static class SiteArchiveSmoke
 {
-    public static void Main()
+    public static void Main(string[] args)
     {
         var root = Path.Combine(Path.GetTempPath(), "rust-site-smoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -49,6 +49,17 @@ internal static class SiteArchiveSmoke
             using (var zip = ZipFile.OpenRead(githubZip))
                 Assert(zip.Entries.Count > 0, "GitHub download returned an empty archive.");
             Console.WriteLine("GitHub public repository archive download passed.");
+            using (var client = GitHubNetwork.Create(true, TimeSpan.FromMinutes(2)))
+            {
+                var release = ServerWindow.FindUpdate(client, new Version(0, 3, 0, 0)).GetAwaiter().GetResult();
+                Assert(release != null && ServerWindow.InstallerAsset(release).size > 0,
+                    "The updater could not resolve a valid published Windows installer.");
+                if (Array.IndexOf(args, "--verify-release-download") >= 0)
+                {
+                    ServerWindow.DownloadInstaller(client, release, Path.Combine(root, "setup.exe")).GetAwaiter().GetResult();
+                    Console.WriteLine("GitHub installer download and SHA-256 verification passed.");
+                }
+            }
             Console.WriteLine("ZIP import, record preservation, backup, restore and invalid ZIP protection passed.");
         }
         finally { Directory.Delete(root, true); }
