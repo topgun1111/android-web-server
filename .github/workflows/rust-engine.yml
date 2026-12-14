@@ -18,8 +18,19 @@ jobs:
           php-version: '8.4'
           coverage: none
       - run: cargo test --workspace --locked
-      - run: cargo build --locked -p web-server-windows
-      - run: python tools/rust-windows-smoke.py
+      - run: cargo build --release --locked -p web-server-windows
+      - name: Package and test portable Windows build
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'web-server-windows.zip'
+          $portable = Join-Path $env:RUNNER_TEMP 'portable windows'
+          $phpDirectory = Split-Path (Get-Command php.exe).Source -Parent
+          ./tools/package-windows.ps1 -PhpDirectory $phpDirectory -OutputZip $zip
+          Expand-Archive -LiteralPath $zip -DestinationPath $portable
+          $env:SERVER_EXE = Join-Path $portable 'web-server-windows.exe'
+          $env:SERVER_PHP = Join-Path $portable 'php/php.exe'
+          $env:SERVER_ROUTER = Join-Path $portable 'router.php'
+          python tools/rust-windows-smoke.py
 
   android-engine:
     runs-on: ubuntu-latest

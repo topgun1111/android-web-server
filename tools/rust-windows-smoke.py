@@ -1,6 +1,7 @@
 """Run a disposable PHP site through the Rust Windows launcher."""
 
 import http.cookiejar
+import os
 import shutil
 import socket
 import subprocess
@@ -12,14 +13,14 @@ from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 
 def main():
-    executable = Path("target/debug/web-server-windows.exe").resolve()
-    php = shutil.which("php")
+    executable = Path(os.environ.get("SERVER_EXE", "target/debug/web-server-windows.exe")).resolve()
+    php = os.environ.get("SERVER_PHP") or shutil.which("php")
     if php is None:
         raise RuntimeError("PHP must be on PATH")
 
     with tempfile.TemporaryDirectory(prefix="rust web server ") as temp:
         root = Path(temp)
-        router = Path("app/src/main/assets/router.php").resolve()
+        router = Path(os.environ.get("SERVER_ROUTER", "app/src/main/assets/router.php")).resolve()
         (root / "data").mkdir()
         (root / "data" / "private.txt").write_text("private", encoding="utf-8")
         (root / "homework.php").write_text("<?php echo 'homework';", encoding="utf-8")
