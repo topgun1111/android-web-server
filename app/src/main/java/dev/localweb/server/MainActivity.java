@@ -126,8 +126,12 @@ public final class MainActivity extends Activity {
             if (apk == null) WebService.status = "Uygulama güncel.";
             else runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                Toast.makeText(this, "Güncelleme indirildi ve doğrulandı.", Toast.LENGTH_LONG).show();
-                requestInstall(apk);
+                new AlertDialog.Builder(this)
+                        .setTitle("İndirme başarılı")
+                        .setMessage("Güncelleme indirildi ve doğrulandı. Yüklemek için Kur’a dokunun.")
+                        .setPositiveButton("Kur", (dialog, which) -> requestInstall(apk))
+                        .setNegativeButton("Sonra", null)
+                        .show();
             });
         }));
         check = add(pages[0], "Bağlantıyı test et", view -> runTask("Bağlantı testi çalışıyor…", () -> {

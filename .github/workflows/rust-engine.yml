@@ -181,7 +181,7 @@ jobs:
           trap 'rm -f "$SIGNING_FILE"' EXIT
           umask 077
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$SIGNING_FILE"
-          ANDROID_ABIS=arm64-v8a gradle assembleRelease
+          ANDROID_ABIS=arm64-v8a gradle -Dorg.gradle.jvmargs=-Xmx2g --max-workers=2 assembleRelease
           cp app/build/outputs/apk/release/app-release.apk rust-web-server.apk
           build_tools="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)"
           "$build_tools" verify rust-web-server.apk
