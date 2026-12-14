@@ -239,6 +239,10 @@ public final class MainActivity extends Activity {
             catch (IllegalArgumentException error) { source.setError(error.getMessage()); return; }
             String ref = branch.getText().toString().trim();
             String token = secret.getText().toString().trim();
+            if (!token.isEmpty() && !token.matches("[A-Za-z0-9_]+")) {
+                secret.setError("Geçerli bir GitHub tokeni girin.");
+                return;
+            }
             secret.setText("");
             dialog.dismiss();
             runTask("Site GitHub’dan çekiliyor…", () -> {

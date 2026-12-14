@@ -45,6 +45,11 @@ internal sealed partial class ServerWindow
             catch (ArgumentException error) { ShowError(error.Message); return; }
             branch = reference.Text.Trim();
             token = secret.Text.Trim();
+            if (token.Length != 0 && !Regex.IsMatch(token, @"\A[A-Za-z0-9_]+\z"))
+            {
+                ShowError("Geçerli bir GitHub tokeni girin.");
+                return;
+            }
         }
 
         var previous = site.Text.Trim();
