@@ -62,7 +62,7 @@ jobs:
         with:
           packages: 'platform-tools ndk;27.2.12479018'
       - run: bash tools/runtime.sh
-      - name: Build the Legacy upgrade baseline
+      - name: Build the Legacy coexistence fixture
         run: |
           legacy="$RUNNER_TEMP/legacy"
           git fetch --depth=1 origin 1639de30d8970d03ab515eb260ce3067bc7297c0

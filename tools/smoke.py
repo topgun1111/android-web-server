@@ -8,7 +8,9 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 
-PACKAGE = "dev.localweb.server"
+PACKAGE = "dev.localweb.server.rust"
+LEGACY_PACKAGE = "dev.localweb.server"
+MAIN_ACTIVITY = "dev.localweb.server.MainActivity"
 FIXTURE = """<?php
 session_save_path(__DIR__ . '/data/sessions');
 session_start();
@@ -37,19 +39,33 @@ def adb(*args):
 
 apk = "app/build/outputs/apk/debug/app-debug.apk"
 legacy_apk = os.environ.get("LEGACY_APK")
-adb("install", "-g", legacy_apk or apk)
-adb("shell", "run-as", PACKAGE, "mkdir", "-p", "files/site/data/sessions")
 digest = subprocess.check_output(
     ["php", "-r", 'echo password_hash("fixture-only", PASSWORD_BCRYPT, ["cost"=>12]);'], text=True
 )
-for path, contents in (
-    ("index.php", "<?php echo strrev('KO-php');"), ("data/private.txt", "fixture"),
-    ("portal.php", FIXTURE), ("data/password.hash", digest),
-):
-    subprocess.run(["adb", "shell", "-T", f"run-as {PACKAGE} tee files/site/{path} >/dev/null"],
-                   input=contents, text=True, check=True)
-adb("shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
+
+
+def prepare_site(package, homepage):
+    adb("shell", "run-as", package, "mkdir", "-p", "files/site/data/sessions")
+    for path, contents in (
+        ("index.php", homepage), ("data/private.txt", "fixture"),
+        ("portal.php", FIXTURE), ("data/password.hash", digest),
+    ):
+        subprocess.run(["adb", "shell", "-T", f"run-as {package} tee files/site/{path} >/dev/null"],
+                       input=contents, text=True, check=True)
+
+
+def open_app(package):
+    adb("shell", "am", "start", "-W", "-n", f"{package}/{MAIN_ACTIVITY}")
+
+
+if legacy_apk:
+    adb("install", "-g", legacy_apk)
+    prepare_site(LEGACY_PACKAGE, "<?php echo 'legacy-only';")
+adb("install", "-g", apk)
+prepare_site(PACKAGE, "<?php echo strrev('KO-php');")
 adb("forward", "tcp:8080", "tcp:8080")
+
+
 def screen():
     adb("shell", "uiautomator", "dump", "/sdcard/server-smoke.xml")
     return ET.fromstring(adb("shell", "cat", "/sdcard/server-smoke.xml"))
@@ -65,14 +81,14 @@ def tap(label):
     raise AssertionError(f"Button did not appear: {label}")
 
 
-def start_site():
+def start_site(expected=b"php-OK"):
     tap("Başlat")
 
     deadline = time.monotonic() + 75
     while time.monotonic() < deadline:
         try:
             with urllib.request.urlopen("http://127.0.0.1:8080/", timeout=2) as response:
-                assert response.read() == b"php-OK"
+                assert response.read() == expected
             break
         except OSError:
             time.sleep(2)
@@ -106,15 +122,16 @@ def stop_site():
 
 
 if legacy_apk:
-    start_site()
+    installed = set(adb("shell", "pm", "list", "packages").splitlines())
+    assert {f"package:{LEGACY_PACKAGE}", f"package:{PACKAGE}"} <= installed
+    open_app(LEGACY_PACKAGE)
+    start_site(b"legacy-only")
     stop_site()
-    adb("install", "-r", apk)
-    assert adb("shell", "run-as", PACKAGE, "cat", "files/site/data/private.txt") == "fixture"
-    assert adb("shell", "run-as", PACKAGE, "cat", "files/site/data/password.hash") == digest
-    adb("shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
-    print("Legacy APK upgraded in place and preserved its site files")
 
+open_app(PACKAGE)
 start_site()
+if legacy_apk:
+    print("Legacy and Rust APKs are installed side by side and serve separate site data")
 
 # A preserved runtime can contain the router from an earlier APK.
 stop_site()

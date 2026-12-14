@@ -73,3 +73,12 @@ konsolda Enter'a basın. Windows paketleme ve Gölkent doğrulaması henüz tama
 
 Rust dalında Android APK derlemesi için mevcut çalışma zamanına ek olarak
 Linux üzerinde NDK 27.2.12479018 ile `bash tools/rust-android.sh` çalıştırın.
+
+
+### Android sürümlerini yan yana kullanma
+
+Legacy uygulamasının kimliği `dev.localweb.server`, **Rust Web Server** uygulamasının
+kimliği `dev.localweb.server.rust`. Her uygulama ayrı site dosyaları ve ayarlar kullanır.
+Mevcut siteyi Rust sürümüne taşımak için Legacy içinde ZIP yedeği alıp Rust
+uygulamasındaki Site yedeği ekranından geri yükleyin.
+Rust güncelleyicisi `rust-android` etiketli yayın kanalını kullanır.

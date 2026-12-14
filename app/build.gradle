@@ -4,7 +4,7 @@ android {
     namespace 'dev.localweb.server'
     compileSdk 35
     defaultConfig {
-        applicationId 'dev.localweb.server'
+        applicationId 'dev.localweb.server.rust'
         minSdk 26
         targetSdk 34
         versionCode Integer.parseInt(System.getenv('VERSION_CODE') ?: '1')

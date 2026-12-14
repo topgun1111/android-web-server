@@ -10,7 +10,7 @@ import java.util.zip.GZIPInputStream;
 
 final class Updates {
     private static final String ASSETS =
-            "https://github.com/topgun1111/android-web-server/releases/latest/download/";
+            "https://github.com/topgun1111/android-web-server/releases/download/rust-android/";
 
     static File download(Context context) throws Exception {
         JSONObject manifest;
@@ -29,12 +29,12 @@ final class Updates {
         if (patch != null && patch.getString("baseSha256").equals(hash(installed))) {
             try (InputStream in = open("update.delta.gz")) {
                 apply(installed, in, output, manifest.getLong("size"));
-                if (hash(output).equals(targetHash)) return output;
+                if (hash(output).equals(targetHash)) return verifyPackage(context, output);
             } catch (IOException ignored) {
                 // A full APK remains available if the matching delta cannot be applied.
             }
         }
-        try (InputStream in = open("android-web-server.apk");
+        try (InputStream in = open("rust-web-server.apk");
              OutputStream out = new FileOutputStream(output)) {
             RuntimeFiles.copy(in, out);
         }
@@ -42,7 +42,17 @@ final class Updates {
             output.delete();
             throw new IOException("Güncelleme doğrulanamadı.");
         }
-        return output;
+        return verifyPackage(context, output);
+    }
+
+    private static File verifyPackage(Context context, File apk) throws IOException {
+        android.content.pm.PackageInfo info =
+                context.getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
+        if (info == null || !context.getPackageName().equals(info.packageName)) {
+            apk.delete();
+            throw new IOException("APK bu Rust sürümüyle eşleşmiyor.");
+        }
+        return apk;
     }
 
     private static InputStream open(String asset) throws IOException {
