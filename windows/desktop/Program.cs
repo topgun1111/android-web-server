@@ -94,6 +94,7 @@ internal sealed partial class ServerWindow : Form
         FormClosed += delegate { SaveSettings(); };
         AddWorkspaceMenu();
         AddHostingMenu();
+        AddUpdateMenu();
         UpdateControls();
     }
 

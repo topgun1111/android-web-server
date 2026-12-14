@@ -28,6 +28,9 @@ def main():
         (root / "style.css").write_text("body {}", encoding="utf-8")
         (root / "index.php").write_text(
             "<?php\n"
+            "if (!extension_loaded('mbstring') || !extension_loaded('mysqli') || !extension_loaded('zip')) { http_response_code(500); exit; }\n"
+            "$db = new PDO('sqlite::memory:');\n"
+            "if ($db->query('SELECT 1')->fetchColumn() != 1) { http_response_code(500); exit; }\n"
             "session_save_path(__DIR__ . '/data');\n"
             "session_start();\n"
             "if ($_SERVER['REQUEST_METHOD'] === 'POST') {\n"

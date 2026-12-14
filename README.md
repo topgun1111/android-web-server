@@ -85,3 +85,18 @@ Rust güncelleyicisi `rust-vX.Y.Z` sürümlerini kullanır.
 
 Windows sürümünü güncellemek için yeni kurulum dosyasını mevcut kurulumun üzerine çalıştırın.
 Rust dalından sürüm yayımlamak için `rust-release-version.txt` dosyasındaki sürümü artırın ve `[publish rust]` içeren bir commit gönderin. Her iki platformun testleri geçince GitHub Releases taslağı yayımlanır.
+
+
+### Windows site yönetimi
+
+Site menüsünden bir ZIP aktarabilir, yedek alabilir veya yedeği geri yükleyebilirsiniz.
+ZIP'in kökünde `index.php`, `portal.php` veya `index.html` olmalıdır. Normal aktarım
+mevcut kayıt klasörlerini korur. Tanılama menüsü olayları kopyalamayı ve PHP bağlantısını
+sınamayı sağlar. Site ve port ayarları kullanıcı hesabında saklanır.
+
+Ağ ve çalışma menüsünden isteğe bağlı yerel ağ erişimi, sistem tepsisi ve Windows
+oturum açılışında başlatma ayarlanabilir. Uzak yönetimli Cloudflare tüneli için
+Windows `cloudflared.exe` dosyasını seçin ve Cloudflare'de belirlenen HTTPS adresi ile
+tünel anahtarını girin. Anahtar oturum boyunca çalıştırıcıya aktarılır, diske yazılmaz.
+Sürüm menüsü GitHub'dan güncelleme arar, kurulum dosyasının SHA-256 değerini kontrol eder
+ve kullanıcı onayından sonra kurulum sihirbazını açar.

@@ -49,8 +49,8 @@ public static class DesktopSmoke {
         return result;
     }
 
-    public static void SetSite(IntPtr parent, string path) {
-        if (SendMessage(Find(parent, ".EDIT.", ""), 0x000C, IntPtr.Zero, path) == IntPtr.Zero)
+    public static void SetSite(IntPtr parent, string previous, string path) {
+        if (SendMessage(Find(parent, ".EDIT.", previous), 0x000C, IntPtr.Zero, path) == IntPtr.Zero)
             throw new InvalidOperationException("The desktop site path could not be set.");
     }
 
@@ -65,7 +65,8 @@ public static class DesktopSmoke {
     $site = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString())
     New-Item -ItemType Directory -Path $site | Out-Null
     Set-Content -LiteralPath (Join-Path $site 'index.php') -Value '<?php echo "desktop-fixture";' -Encoding ascii
-    [DesktopSmoke]::SetSite($process.MainWindowHandle, $site)
+    $previous = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Rust Web Server' -Name Site -ErrorAction SilentlyContinue).Site
+    [DesktopSmoke]::SetSite($process.MainWindowHandle, [string]$previous, $site)
     [DesktopSmoke]::Click($process.MainWindowHandle, 'Sunucuyu başlat')
     $online = $false
     $deadline = [DateTime]::UtcNow.AddSeconds(12)

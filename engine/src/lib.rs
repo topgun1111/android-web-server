@@ -46,7 +46,7 @@ pub fn native_php(
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "port must be nonzero"));
     }
 
-    let php = php.canonicalize()?;
+    let php = std::path::absolute(php)?;
     let root = std::path::absolute(root)?;
     // PHP on Windows cannot open the verbatim paths produced by canonicalize.
     let router = std::path::absolute(router)?;
@@ -58,7 +58,15 @@ pub fn native_php(
     }
 
     let address = SocketAddrV4::new(bind, port);
-    let mut command = Command::new(php);
+    let mut command = Command::new(&php);
+    if let Some(directory) = php.parent() {
+        let config = directory.join("rust-web-server.ini");
+        if config.is_file() {
+            let mut extension_dir = std::ffi::OsString::from("extension_dir=");
+            extension_dir.push(directory.join("ext"));
+            command.arg("-c").arg(config).arg("-d").arg(extension_dir);
+        }
+    }
     command
         .current_dir(&root)
         .env_remove("PHP_CLI_SERVER_WORKERS")
