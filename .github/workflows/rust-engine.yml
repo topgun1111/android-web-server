@@ -8,7 +8,38 @@ permissions:
   contents: read
 
 jobs:
+  release-plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare Rust release draft
+        id: plan
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[publish rust]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(cat rust-release-version.txt)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="rust-v$version"
+          if existing="$(gh release view "$tag" --json isDraft,targetCommitish 2>/dev/null)"; then
+            jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' <<<"$existing"
+          else
+            gh release create "$tag" --draft --latest=false --target "$GITHUB_SHA" --title "Rust Web Server $version" \
+              --notes 'Rust Android installs alongside Legacy. Windows Setup updates the existing Rust installation in place.'
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   windows:
+    needs: release-plan
+    permissions:
+      contents: write
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -34,6 +65,33 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./tools/smoke-windows-desktop.ps1 -PackageDirectory $portable
 
+      - name: Build and test Windows installer
+        if: needs.release-plan.outputs.tag != ''
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.release-plan.outputs.version }}
+          RELEASE_TAG: ${{ needs.release-plan.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $portable = Join-Path $env:RUNNER_TEMP 'portable windows'
+          $destination = Join-Path $env:RUNNER_TEMP 'installed windows'
+          $installer = Join-Path $env:RUNNER_TEMP 'rust-web-server-windows-x64-setup.exe'
+          & $iscc "/DVersion=$env:RELEASE_VERSION" "/DPackageDir=$portable" "/DOutputDir=$env:RUNNER_TEMP" windows/installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installArguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="' + $destination + '"'
+          foreach ($attempt in 1..2) {
+            $process = Start-Process -FilePath $installer -ArgumentList $installArguments -PassThru -Wait
+            if ($process.ExitCode -ne 0) { throw "Windows Setup failed: $($process.ExitCode)" }
+          }
+          ./tools/smoke-windows-desktop.ps1 -PackageDirectory $destination
+          gh release upload $env:RELEASE_TAG $installer (Join-Path $env:RUNNER_TEMP 'web-server-windows.zip') --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   android-engine:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -44,6 +102,9 @@ jobs:
       - run: cargo check --locked -p web-server-engine --target x86_64-linux-android
 
   android-app:
+    needs: release-plan
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -92,3 +153,43 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: python3 tools/smoke.py && adb logcat -d -s LocalWebServer:I | grep -F 'Rust PHP runner started'
+      - name: Sign and verify Android Rust APK
+        if: needs.release-plan.outputs.tag != ''
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SIGNING_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          SIGNING_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_NAME: ${{ needs.release-plan.outputs.version }}
+          VERSION_CODE: ${{ github.run_number }}
+          RELEASE_TAG: ${{ needs.release-plan.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_B64"
+          export SIGNING_FILE="$RUNNER_TEMP/rust-release.jks"
+          trap 'rm -f "$SIGNING_FILE"' EXIT
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$SIGNING_FILE"
+          ANDROID_ABIS=arm64-v8a gradle assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk rust-web-server.apk
+          build_tools="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)"
+          "$build_tools" verify rust-web-server.apk
+          "$(dirname "$build_tools")/aapt" dump badging rust-web-server.apk > "$RUNNER_TEMP/rust-badging.txt"
+          grep -F "package: name='dev.localweb.server.rust'" "$RUNNER_TEMP/rust-badging.txt"
+          python3 tools/delta.py rust-web-server.apk "$VERSION_CODE"
+          gh release upload "$RELEASE_TAG" rust-web-server.apk update.json --clobber
+
+  publish:
+    needs: [release-plan, windows, android-engine, android-app]
+    if: needs.release-plan.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ needs.release-plan.outputs.tag }}
+    steps:
+      - name: Publish the verified Rust builds
+        run: gh release edit "$RELEASE_TAG" --draft=false --latest=false

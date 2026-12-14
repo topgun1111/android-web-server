@@ -81,4 +81,7 @@ Legacy uygulamasının kimliği `dev.localweb.server`, **Rust Web Server** uygul
 kimliği `dev.localweb.server.rust`. Her uygulama ayrı site dosyaları ve ayarlar kullanır.
 Mevcut siteyi Rust sürümüne taşımak için Legacy içinde ZIP yedeği alıp Rust
 uygulamasındaki Site yedeği ekranından geri yükleyin.
-Rust güncelleyicisi `rust-android` etiketli yayın kanalını kullanır.
+Rust güncelleyicisi `rust-vX.Y.Z` sürümlerini kullanır.
+
+Windows sürümünü güncellemek için yeni kurulum dosyasını mevcut kurulumun üzerine çalıştırın.
+Rust dalından sürüm yayımlamak için `rust-release-version.txt` dosyasındaki sürümü artırın ve `[publish rust]` içeren bir commit gönderin. Her iki platformun testleri geçince GitHub Releases taslağı yayımlanır.

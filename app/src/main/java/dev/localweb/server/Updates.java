@@ -1,6 +1,7 @@
 package dev.localweb.server;
 
 import android.content.Context;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.*;
 import java.net.URL;
@@ -9,12 +10,15 @@ import java.security.MessageDigest;
 import java.util.zip.GZIPInputStream;
 
 final class Updates {
-    private static final String ASSETS =
-            "https://github.com/topgun1111/android-web-server/releases/download/rust-android/";
+    private static final String REPOSITORY = "topgun1111/android-web-server";
+    private static final String RELEASES = "https://api.github.com/repos/" + REPOSITORY + "/releases?per_page=30";
 
     static File download(Context context) throws Exception {
+        String tag = findRustRelease();
+        if (tag == null) return null;
+        String assets = "https://github.com/" + REPOSITORY + "/releases/download/" + tag + "/";
         JSONObject manifest;
-        try (InputStream in = open("update.json"); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+        try (InputStream in = open(assets + "update.json"); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             RuntimeFiles.copy(in, out);
             manifest = new JSONObject(out.toString("UTF-8"));
         }
@@ -27,14 +31,14 @@ final class Updates {
         String targetHash = manifest.getString("sha256");
         JSONObject patch = manifest.optJSONObject("patch");
         if (patch != null && patch.getString("baseSha256").equals(hash(installed))) {
-            try (InputStream in = open("update.delta.gz")) {
+            try (InputStream in = open(assets + "update.delta.gz")) {
                 apply(installed, in, output, manifest.getLong("size"));
                 if (hash(output).equals(targetHash)) return verifyPackage(context, output);
             } catch (IOException ignored) {
                 // A full APK remains available if the matching delta cannot be applied.
             }
         }
-        try (InputStream in = open("rust-web-server.apk");
+        try (InputStream in = open(assets + "rust-web-server.apk");
              OutputStream out = new FileOutputStream(output)) {
             RuntimeFiles.copy(in, out);
         }
@@ -55,8 +59,31 @@ final class Updates {
         return apk;
     }
 
-    private static InputStream open(String asset) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(ASSETS + asset).openConnection();
+    private static String findRustRelease() throws Exception {
+        try (InputStream in = open(RELEASES); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            RuntimeFiles.copy(in, out);
+            JSONArray releases = new JSONArray(out.toString("UTF-8"));
+            for (int i = 0; i < releases.length(); i++) {
+                JSONObject release = releases.getJSONObject(i);
+                String tag = release.optString("tag_name");
+                if (release.optBoolean("draft") || release.optBoolean("prerelease")
+                        || !tag.matches("rust-v[0-9]+\\.[0-9]+\\.[0-9]+")) continue;
+                JSONArray assets = release.getJSONArray("assets");
+                boolean hasApk = false;
+                boolean hasManifest = false;
+                for (int j = 0; j < assets.length(); j++) {
+                    String name = assets.getJSONObject(j).optString("name");
+                    hasApk |= name.equals("rust-web-server.apk");
+                    hasManifest |= name.equals("update.json");
+                }
+                if (hasApk && hasManifest) return tag;
+            }
+            return null;
+        }
+    }
+
+    private static InputStream open(String url) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
         connection.setConnectTimeout(15000);
         connection.setReadTimeout(30000);
         connection.setRequestProperty("User-Agent", "Android-Web-Server");
