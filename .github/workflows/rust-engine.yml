@@ -1,0 +1,31 @@
+name: Rust engine
+on:
+  push:
+    branches: [rust-engine]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+      - run: cargo test --workspace --locked
+      - run: cargo build --locked -p web-server-windows
+      - run: python tools/rust-windows-smoke.py
+
+  android-engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-linux-android x86_64-linux-android
+      - run: cargo check --locked -p web-server-engine --target aarch64-linux-android
+      - run: cargo check --locked -p web-server-engine --target x86_64-linux-android

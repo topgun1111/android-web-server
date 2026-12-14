@@ -1,0 +1,7 @@
+[package]
+name = "web-server-windows"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+web-server-engine = { path = "../engine" }

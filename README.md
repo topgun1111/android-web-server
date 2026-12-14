@@ -40,3 +40,22 @@ APK resmi cloudflared 2026.12.0 Linux ikilisini SHA-256 doğrulamasıyla içerir
 ## Derleme
 
 JDK 17, Gradle 8.11.1, Android SDK 35 ve Docker gerekir. `bash tools/runtime.sh` çalıştırın, ardından `gradle assembleDebug` çalıştırın. Derleme çalışma zamanı, Alpine Linux 3.24 PHP 8.4 paketlerini ve Homedroid 1.2.2 Android sürümünden PRoot ikililerini kullanır. PRoot kaynakları ve derleme yamaları [ilgili Homedroid sürümündedir](https://github.com/sudiptacmd/homedroid/tree/v1.2.2/native). Paket lisans bilgileri Alpine paket veritabanında bulunur.
+
+## Geliştirme dalları
+
+- `legacy` mevcut Android uygulamasının bakımı ve geliştirilmesi içindir.
+- `rust-engine` Windows ve Android için ortak Rust motorunun geliştirme dalıdır.
+
+### Windows prototipi
+
+Rust (Cargo) ve Windows için PHP 8.4 CLI kurulu olmalıdır. Prototip, yerel bir
+test sitesi ve platforma uygun bir PHP yönlendiricisi alır.
+
+```powershell
+cargo run --locked -p web-server-windows -- "C:\php\php.exe" "C:\test-site" "C:\test-router.php" 8080
+```
+
+Tarayıcıda `http://127.0.0.1:8080/` adresini açın. Kapatmak için çalıştırdığınız
+konsolda Enter'a basın. Windows paketleme, Gölkent uyumlu yönlendirici, Android
+bağlantısı ve her iki platformda dağıtım henüz tamamlanmadı. Android kodu bu
+dalda da mevcut Java sunucusunu kullanıyor.
