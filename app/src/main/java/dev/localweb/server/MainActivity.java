@@ -300,8 +300,10 @@ public final class MainActivity extends Activity {
         dialog.show();
         dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            if (TunnelManager.save(this, address.getText().toString().trim(), token.getText().toString().trim(), reconnect.isChecked())) dialog.dismiss();
-            else Toast.makeText(this, "Geçerli HTTPS adresi ve tünel tokeni gerekli", Toast.LENGTH_LONG).show();
+            String error = TunnelManager.save(this, address.getText().toString().trim(),
+                    token.getText().toString(), reconnect.isChecked());
+            if (error == null) dialog.dismiss();
+            else Toast.makeText(this, error, Toast.LENGTH_LONG).show();
         });
     }
 

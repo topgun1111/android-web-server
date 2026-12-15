@@ -24,21 +24,33 @@ final class TunnelManager {
     static SharedPreferences settings(Context c) { return c.getSharedPreferences("tunnel", Context.MODE_PRIVATE); }
     static String address(Context c) { return settings(c).getString("address", ""); }
     static boolean configured(Context c) { return !address(c).isEmpty() && !settings(c).getString("token", "").isEmpty(); }
-    static boolean save(Context c, String address, String token, boolean reconnect) {
-        if (active) return false;
+    static synchronized String save(Context c, String address, String token, boolean reconnect) {
+        if (active) return "Ayarları değiştirmek için önce tüneli kapatın.";
         try {
             URI uri = new URI(address);
             if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null ||
                     uri.getUserInfo() != null || uri.getPort() != -1 || uri.getQuery() != null ||
                     uri.getFragment() != null || !(uri.getPath().isEmpty() || uri.getPath().equals("/")))
-                return false;
-        } catch (Exception invalid) { return false; }
-        String previous = settings(c).getString("token", "");
-        if (token.isEmpty()) token = previous;
-        if (!token.matches("[A-Za-z0-9_+/=-]{20,8192}")) return false;
+                return "HTTPS adresi yalnızca alan adını içermeli. Örnek: https://ufukvatan.com.tr";
+        } catch (java.net.URISyntaxException invalid) {
+            return "HTTPS adresi okunamadı. Adresteki boşlukları kontrol edin.";
+        }
+
+        token = token.trim();
+        if (token.isEmpty()) token = settings(c).getString("token", "");
+        if (token.isEmpty()) return "Cloudflare tünel anahtarı boş.";
+
+        // Accept the Windows install command and the tunnel run command copied from Cloudflare.
+        java.util.regex.Matcher command = java.util.regex.Pattern.compile(
+                "(?:^|\\s)(?:--token(?:\\s+|=)|service\\s+install\\s+)[\"']?([A-Za-z0-9_+/=-]{20,8192})(?:[\"']|\\s|$)")
+                .matcher(token);
+        if (command.find()) token = command.group(1);
+        if (!token.matches("[A-Za-z0-9_+/=-]{20,8192}"))
+            return "Tünel anahtarı okunamadı. Cloudflare’de bağlantı komutunu yeniden kopyalayın.";
         return settings(c).edit().putString("address", address).putString("token", token)
-                .putBoolean("reconnect", reconnect).commit();
+                .putBoolean("reconnect", reconnect).commit() ? null : "Tünel ayarları telefona kaydedilemedi.";
     }
+
     static synchronized void start(Context context) {
         Context c = context.getApplicationContext();
         if (active) return;
