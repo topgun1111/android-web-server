@@ -264,6 +264,20 @@ final class FtpScreen {
     }
 
     JSONObject execute(JSONObject data, java.util.function.Consumer<String> progress) throws Exception {
+        if (!data.optString("mode").startsWith("github-")) {
+            String host = data.optString("host");
+            if (!host.matches("[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?"))
+                throw new IOException("FTP sunucusu alanına yalnızca sunucu adını girin.");
+            progress.accept("FTP sunucu adresi çözümleniyor…");
+            JSONArray resolved = new JSONArray();
+            try {
+                for (java.net.InetAddress address : java.net.InetAddress.getAllByName(host))
+                    resolved.put(address.getHostAddress().split("%", 2)[0]);
+            } catch (java.net.UnknownHostException error) {
+                throw new IOException("FTP sunucusu bulunamadı: " + host + ". Sunucu adresini ve internet bağlantısını kontrol edin.");
+            }
+            data.put("resolved", resolved);
+        }
         RuntimeFiles.prepare(activity);
         File files = activity.getFilesDir();
         File script = new File(files, "ftp-transfer.php");

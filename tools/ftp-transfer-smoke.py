@@ -40,7 +40,8 @@ with tempfile.TemporaryDirectory() as directory:
     port = server.socket.getsockname()[1]
     worker = threading.Thread(target=server.serve_forever, kwargs={"handle_exit": False}, daemon=True)
     worker.start()
-    config = dict(host="127.0.0.1", port=port, user="test", password="fixture", tls=False,
+    ftp_host = "ftp-fixture.invalid"
+    config = dict(host=ftp_host, resolved=["127.0.0.1"], port=port, user="test", password="fixture", tls=False,
                   folder="/", work=str(root / "work"), selected=["htdocs"])
 
     def run(mode, **overrides):
@@ -55,7 +56,7 @@ with tempfile.TemporaryDirectory() as directory:
     try:
         assert run("list")["items"][0]["name"] == "htdocs"
         index = next(item for item in run("list", folder="/htdocs")["items"] if item["name"] == "index.php")
-        spool = root / "work" / key(["127.0.0.1", port, "test", False, "/", ["htdocs"]])
+        spool = root / "work" / key([ftp_host, port, "test", False, "/", ["htdocs"]])
         spool.mkdir(parents=True)
         prefix = 8192
         (spool / (key(["/htdocs/index.php", index["size"], index["modified"]]) + ".part")).write_bytes(sample[:prefix])

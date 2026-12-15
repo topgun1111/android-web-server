@@ -58,10 +58,20 @@ final class FtpReader {
             CURLOPT_NOPROGRESS => false, CURLOPT_PROGRESSFUNCTION => static fn() => paused() ? 1 : 0,
         ];
         if (is_file(__DIR__ . '/ftp-ca.pem')) $defaults[CURLOPT_CAINFO] = __DIR__ . '/ftp-ca.pem';
+        $addresses = [];
+        foreach ($this->settings['resolved'] ?? [] as $ip) {
+            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) $addresses[] = $ip;
+            elseif (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) $addresses[] = "[$ip]";
+        }
+        if ($addresses && !filter_var($this->settings['host'], FILTER_VALIDATE_IP)) {
+            $defaults[CURLOPT_RESOLVE] = [$this->settings['host'] . ':' . $this->settings['port'] . ':' . implode(',', $addresses)];
+        }
         curl_setopt_array($curl, $options + $defaults);
         if (curl_exec($curl) === false) {
             checkpoint();
             $code = curl_errno($curl);
+            if ($code === CURLE_COULDNT_RESOLVE_HOST)
+                throw new RuntimeException('FTP sunucu adı çözümlenemedi. Sunucu adresini ve internet bağlantısını kontrol edin.', $code);
             $ftp = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
             throw new RuntimeException("FTP işlemi tamamlanamadı (bağlantı kodu $code, FTP $ftp).", $code);
         }
