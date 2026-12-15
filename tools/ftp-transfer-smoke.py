@@ -120,3 +120,15 @@ with tempfile.TemporaryDirectory() as directory:
         assert (site / "index.php").read_bytes() == replacement
     finally:
         server.close_all()
+
+tree_test = r'''
+require 'app/src/main/assets/ftp-transfer.php';
+$sha = str_repeat('a', 40);
+[$files, $skipped] = githubTreeEntries(['tree' => [
+    ['type' => 'blob', 'mode' => '100644', 'path' => 'index.php', 'sha' => $sha, 'size' => 12],
+    ['type' => 'blob', 'mode' => '120000', 'path' => 'linked.php', 'sha' => $sha, 'size' => 8],
+    ['type' => 'commit', 'mode' => '160000', 'path' => 'vendor/pkg', 'sha' => $sha],
+]]);
+if (array_keys($files) !== ['index.php'] || array_values($skipped) !== ['linked.php', 'vendor/pkg']) exit(1);
+'''
+subprocess.run(["php", "-r", tree_test], check=True, timeout=15)

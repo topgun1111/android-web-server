@@ -409,20 +409,27 @@ function gitSha(string $value): string {
 function githubTree(string $api, string $token, string $sha): array {
     $commit = json_decode(githubRequest($api . '/git/commits/' . gitSha($sha), $token, 'application/vnd.github+json'), true, 32, JSON_THROW_ON_ERROR);
     $tree = json_decode(githubRequest($api . '/git/trees/' . gitSha($commit['tree']['sha']) . '?recursive=1', $token, 'application/vnd.github+json'), true, 32, JSON_THROW_ON_ERROR);
+    return githubTreeEntries($tree);
+}
+
+function githubTreeEntries(array $tree): array {
     if (!isset($tree['tree']) || !empty($tree['truncated'])) fail('GitHub dosya listesi eksik. Tüm siteyi çekin.');
     $files = [];
+    $skipped = [];
     foreach ($tree['tree'] as $item) {
         if ($item['type'] === 'tree') continue;
         $path = $item['path'];
         if (preg_match('~^(data|disiplin/data|chat/msgs\.json)(/|$)~iD', $path)) continue;
-        if ($item['type'] !== 'blob' || !in_array($item['mode'], ['100644', '100755'], true))
-            fail('GitHub deposunda desteklenmeyen dosya türü var.');
-        $path = implode('/', array_map('segment', explode('/', $path)));
         $id = function_exists('mb_strtolower') ? mb_strtolower($path, 'UTF-8') : strtolower($path);
+        if ($item['type'] !== 'blob' || !in_array((string)$item['mode'], ['100644', '100755'], true)) {
+            $skipped[$id] = $path;
+            continue;
+        }
+        $path = implode('/', array_map('segment', explode('/', $path)));
         if (isset($files[$id])) fail('GitHub dosya adları bu cihazda çakışıyor.');
         $files[$id] = ['path' => $path, 'sha' => gitSha($item['sha']), 'size' => (int)$item['size']];
     }
-    return $files;
+    return [$files, $skipped];
 }
 
 function gitFileMatches(string $file, array $entry): bool {
@@ -461,12 +468,14 @@ function githubSite(array $settings): array {
     $previous = $settings['previous'];
     $site = $settings['target'];
     stage('GitHub dosyaları yerel siteyle karşılaştırılıyor…');
-    $new = githubTree($api, $token, $sha);
-    $old = $previous === '' || $previous === $sha ? [] : githubTree($api, $token, gitSha($previous));
+    [$new, $skipped] = githubTree($api, $token, $sha);
+    [$old] = $previous === '' || $previous === $sha ? [[], []] : githubTree($api, $token, gitSha($previous));
     $removed = [];
     foreach ($old as $id => $entry) {
         if (isset($new[$id]) && $new[$id]['path'] === $entry['path']) continue;
-        if (gitFileMatches($site . '/' . $entry['path'], $entry)) $removed[] = $entry['path'];
+        $protected = $id;
+        while ($protected !== '.' && !isset($skipped[$protected])) $protected = dirname($protected);
+        if ($protected === '.' && gitFileMatches($site . '/' . $entry['path'], $entry)) $removed[] = $entry['path'];
     }
     $pending = array_filter($new, static fn($entry) => !gitFileMatches($site . '/' . $entry['path'], $entry));
     $paths = [];
@@ -475,7 +484,13 @@ function githubSite(array $settings): array {
     }
     foreach ($removed as $path) $paths[] = 'Kaldır: ' . $path;
     $review = changeReview($paths, [$sha], [$repo, $site], $settings);
-    if ($review !== null) return $review + ['sha' => $sha];
+    if ($review !== null) {
+        if ($skipped) {
+            $review['summary'] .= "\n\nAtlanan özel GitHub kayıtları: " . count($skipped) . "\n"
+                . implode("\n", array_slice($skipped, 0, 10));
+        }
+        return $review + ['sha' => $sha];
+    }
     if (!$paths) return ['sha' => $sha, 'changed' => 0];
     $work = $settings['work'] . '/github-' . bin2hex(random_bytes(12));
     directories($work);
@@ -497,6 +512,7 @@ function githubSite(array $settings): array {
 }
 
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
+if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') !== __FILE__) return;
 ini_set('display_errors', '0');
 error_reporting(0);
 try {
