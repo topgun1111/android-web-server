@@ -111,7 +111,7 @@ with tempfile.TemporaryDirectory() as directory:
         os.utime(remote_index, (old_time + 120, old_time + 120))
         preview = run("copy", target=str(site), changes=True, sync=True, scan=True, selected=[])
         assert preview["changed"] == 1 and "/htdocs/index.php" in preview["summary"], preview
-        assert "Güncellenen dosya" in preview["summary"] and "bayt" in preview["summary"], preview
+        assert "İçeriği doğrulanacak dosya" in preview["summary"] and "bayt" in preview["summary"], preview
         assert str(site / "index.php").replace("\\", "/") in preview["summary"], preview
         assert downloads == [], downloads
         assert (site / "index.php").read_bytes() == sample
@@ -120,6 +120,22 @@ with tempfile.TemporaryDirectory() as directory:
         assert receipt["unchanged"] == 2 and receipt["files"] == 1, receipt
         assert downloads == ["index.php"], downloads
         assert (site / "index.php").read_bytes() == replacement
+        # A site copied outside the app has no FTP comparison record yet.
+        import shutil
+        external = root / "external"
+        shutil.copytree(htdocs, external)
+        original_timestamp = (external / "index.php").stat().st_mtime_ns
+        downloads.clear()
+        first = run("copy", target=str(external), changes=True, sync=True, scan=True, selected=[])
+        assert first["changed"] == 3 and "3 içerik doğrulaması" in first["summary"], first
+        assert downloads == [], downloads
+        checked = run("copy", target=str(external), changes=True, sync=True, conflict="replace",
+                      selected=[], review=first["review"])
+        assert checked["files"] == 0 and checked["unchanged"] == 3, checked
+        assert (external / "index.php").stat().st_mtime_ns == original_timestamp
+        downloads.clear()
+        repeated = run("copy", target=str(external), changes=True, sync=True, selected=[])
+        assert repeated["files"] == 0 and downloads == [], repeated
     finally:
         server.close_all()
 

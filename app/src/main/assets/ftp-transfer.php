@@ -263,6 +263,12 @@ function ftpUnchanged(array $entry, array $baseline, string $site): bool {
     return $hash !== false && $hash === ($saved['hash'] ?? null);
 }
 
+function ftpFileHashMatches(string $path, string $source): bool {
+    if (!is_file($path) || is_link($path) || filesize($path) !== filesize($source)) return false;
+    $hash = hash_file('sha256', $path);
+    return $hash !== false && $hash === hash_file('sha256', $source);
+}
+
 function rememberFtpCopy(string $manifest, array $baseline, array $entries, string $site): void {
     foreach ($entries as $entry) {
         if ($entry['kind'] !== 'file') continue;
@@ -449,6 +455,7 @@ function reviewEntry(string $source, string $destination, array $entry): string 
     $exists = file_exists($destination) || is_link($destination);
     $kind = $entry['kind'] ?? 'file';
     $label = $kind === 'dir' ? 'Yeni klasör' : ($exists ? 'Güncellenen dosya' : 'Yeni dosya');
+    if (!empty($entry['verify'])) $label = 'İçeriği doğrulanacak dosya';
     if ($kind === 'file' && is_int($entry['size'])) $label .= ' · ' . number_format($entry['size'], 0, ',', '.') . ' bayt';
     if ($exists && is_file($destination) && !is_link($destination)) {
         $previous = filesize($destination);
@@ -588,7 +595,10 @@ try {
             stage('FTP ve yerel dosyalar karşılaştırılıyor…');
             $entries = array_values(array_filter($snapshot, static function ($entry) use ($baseline, $site, &$unchanged) {
                 checkpoint();
-                if (!ftpUnchanged($entry, $baseline, $site)) return true;
+                $local = $site . '/' . $entry['local'];
+                $empty = $entry['kind'] === 'file' && $entry['size'] === 0
+                    && is_file($local) && !is_link($local) && filesize($local) === 0;
+                if (!$empty && !ftpUnchanged($entry, $baseline, $site)) return true;
                 if ($entry['kind'] === 'file') $unchanged++;
                 return false;
             }));
@@ -596,9 +606,19 @@ try {
     }
     $key = hash('sha256', json_encode([$settings['host'], $settings['port'], $settings['user'], $settings['tls'], $folder, $settings['selected']], JSON_THROW_ON_ERROR));
     if ($mode === 'copy' && !empty($settings['changes'])) {
-        $paths = array_map(static fn($entry) => reviewEntry($entry['remote'], $site . '/' . $entry['local'], $entry), $entries);
+        $paths = [];
+        $verify = 0;
+        foreach ($entries as $entry) {
+            $local = $site . '/' . $entry['local'];
+            $entry['verify'] = $entry['kind'] === 'file' && is_file($local) && !is_link($local)
+                && ($entry['size'] === null || filesize($local) === $entry['size']);
+            if ($entry['verify']) $verify++;
+            $paths[] = reviewEntry($entry['remote'], $local, $entry);
+        }
         $review = changeReview($paths, $snapshot, [$site, $unchanged], $settings);
         if ($review !== null) {
+            $review['summary'] = (count($paths) - $verify) . " yeni veya farklı boyutlu öğe · $verify içerik doğrulaması · $unchanged aynı dosya\n\n"
+                . implode("\n\n", $paths);
             emit($review + ['unchanged' => $unchanged]);
             exit;
         }
@@ -615,6 +635,14 @@ try {
         if (!in_array($policy, ['', 'skip', 'replace', 'both'], true)) fail('FTP çakışma seçimi geçersiz.');
         $downloaded = $entries;
         stage('Yerel dosyalar karşılaştırılıyor…');
+        if (!empty($settings['changes'])) {
+            $entries = array_values(array_filter($entries, static function ($entry) use ($site, &$unchanged) {
+                checkpoint();
+                if ($entry['kind'] !== 'file' || !ftpFileHashMatches($site . '/' . $entry['local'], $entry['source'])) return true;
+                $unchanged++;
+                return false;
+            }));
+        }
         [$entries, $count, $identical] = ftpConflicts($entries, $site, $policy);
         if ($count && $policy === '') {
             emit(['conflicts' => $count, 'identical' => $identical]);
