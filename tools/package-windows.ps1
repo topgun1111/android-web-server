@@ -67,6 +67,8 @@ try {
     Invoke-WebRequest -Uri "https://raw.githubusercontent.com/cloudflare/cloudflared/$cloudflaredVersion/LICENSE" -OutFile (Join-Path $stage 'cloudflared-license.txt')
     & $cloudflared --version
     if ($LASTEXITCODE -ne 0) { throw "Cloudflared launch failed: $LASTEXITCODE" }
+    Copy-Item -LiteralPath (Join-Path $repo 'app\src\main\assets\ftp-transfer.php') -Destination $stage
+    Invoke-WebRequest -Uri 'https://curl.se/ca/cacert.pem' -OutFile (Join-Path $stage 'ftp-ca.pem')
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $OutputZip
 } finally {
     if (Test-Path -LiteralPath $stage) {

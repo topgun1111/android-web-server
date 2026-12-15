@@ -113,3 +113,23 @@ tokeni girin. Token yalnızca o indirme için kullanılır ve kaydedilmez.
 İndirilen ZIP mevcut site aktarımından geçer. `data/`, `disiplin/data/` ve
 `chat/msgs.json` yerel kayıtları korunur. Windows'ta güncellenmiş kopya yönetilen
 site klasörüne alınır. Bu işlem elle başlatılır ve cihazlar arasında veri eşitlemez.
+
+
+### FTP klasörü veya dosyası alma
+
+Android ve Windows'ta **Site → FTP’den site al** ile hosting panelindeki FTP
+sunucusunu, portu ve FTP hesap bilgilerini girin. Varsayılan açık TLS seçeneği
+sertifika doğrulaması yapar. Sunucuyu durdurup listeden dosya veya klasör seçin.
+Tek bir klasörü açabilir ya da birden fazla öğeyi işaretleyebilirsiniz.
+Klasörler alt dosyalarıyla birlikte alınır. FTP sunucusuna yazılmaz.
+
+**ZIP oluştur** arşivi cihazda oluşturur. Android'de kaydetme hedefi seçilir
+ve son tamamlanan ZIP sonradan yeniden dışa aktarılabilir. **Yerel siteye
+kopyala** aynı adlı dosyaları günceller ve diğer yerel dosyaları korur.
+Tek bir klasör kopyalandığında içeriği site köküne yerleşir.
+
+Geçici FTP dosyaları cihazda tutulur. Aktarım kesilirse aynı sunucu, klasör
+ve seçimi kullanarak yeniden deneyin. Sunucu REST desteği ve dosya bilgileri
+elveriyorsa yarım dosya kaldığı yerden alınır. Sayfalar FTP listesiyle
+yeniden karşılaştırılır. Yerel site geçici klasörde hazırlanıp tamamlanınca
+yerine alınır; ZIP tamamlanıp doğrulanınca hedefe taşınır.

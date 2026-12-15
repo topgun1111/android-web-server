@@ -1,0 +1,261 @@
+package dev.localweb.server;
+
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.Context;
+import android.net.Uri;
+import android.text.InputType;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.*;
+import org.json.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
+
+final class FtpScreen {
+    private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
+    private final MainActivity activity;
+    private final JSONObject settings = new JSONObject();
+    private String folder = "/";
+    private JSONArray items = new JSONArray();
+
+    FtpScreen(MainActivity activity) { this.activity = activity; }
+    static File archive(Context context) { return new File(context.getFilesDir(), "ftp-ready.zip"); }
+
+    void open() {
+        LinearLayout form = new LinearLayout(activity);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(24, 8, 24, 8);
+        EditText host = input(form, "FTP sunucusu", "ftpupload.net", false);
+        EditText port = input(form, "Port", "21", false);
+        port.setInputType(InputType.TYPE_CLASS_NUMBER);
+        EditText user = input(form, "FTP kullanıcı adı", "", false);
+        EditText pass = input(form, "FTP parolası", "", true);
+        EditText path = input(form, "Başlangıç klasörü", "/", false);
+        CheckBox tls = new CheckBox(activity);
+        tls.setText("Açık TLS (FTPS, önerilen)");
+        tls.setChecked(true);
+        form.addView(tls);
+        ScrollView scroll = new ScrollView(activity);
+        scroll.addView(form);
+        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("FTP’den site al")
+                .setView(scroll).setPositiveButton("Bağlan", null).setNegativeButton("İptal", null).create();
+        if (archive(activity).isFile()) dialog.setButton(AlertDialog.BUTTON_NEUTRAL, "Son ZIP’i dışa aktar",
+                (d, which) -> activity.exportFtpArchive());
+        dialog.show();
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            try {
+                settings.put("host", host.getText().toString().trim());
+                settings.put("port", Integer.parseInt(port.getText().toString().trim()));
+                settings.put("user", user.getText().toString().trim());
+                settings.put("password", pass.getText().toString());
+                settings.put("tls", tls.isChecked());
+                String requested = path.getText().toString().trim();
+                if (!tls.isChecked()) {
+                    new AlertDialog.Builder(activity).setTitle("Şifresiz FTP")
+                            .setMessage("FTP parolası bu bağlantıda ağdan şifrelenmeden geçer.")
+                            .setNegativeButton("Vazgeç", null)
+                            .setPositiveButton("Bağlan", (d, which) -> { dialog.dismiss(); showFolder(requested); }).show();
+                } else {
+                    dialog.dismiss();
+                    showFolder(requested);
+                }
+            } catch (Exception error) { host.setError("Sunucu ve geçerli port girin."); }
+        });
+    }
+
+    private EditText input(LinearLayout form, String hint, String initial, boolean secret) {
+        EditText field = new EditText(activity);
+        field.setSingleLine(true);
+        field.setHint(hint);
+        field.setText(initial);
+        if (secret) {
+            field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        }
+        form.addView(field);
+        return field;
+    }
+
+    private void showFolder(String requested) {
+        try {
+            JSONObject data = new JSONObject(settings.toString());
+            data.put("folder", requested).put("mode", "list");
+            run(data, result -> {
+                try {
+                    items = result.getJSONArray("items");
+                    folder = result.getString("folder");
+                    pick();
+                } catch (JSONException error) { alert("FTP dosya listesi okunamadı.", this::open); }
+            }, () -> showFolder(requested));
+        } catch (JSONException error) { alert("FTP isteği oluşturulamadı.", this::open); }
+    }
+
+    private void pick() {
+        ArrayList<String> labels = new ArrayList<>();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            String kind = item.optString("kind");
+            labels.add((kind.equals("dir") ? "▸ " : kind.equals("unsupported") ? "✕ " : "    ") + item.optString("name"));
+        }
+        LinearLayout content = new LinearLayout(activity);
+        content.setOrientation(LinearLayout.VERTICAL);
+        ListView list = new ListView(activity);
+        list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
+        list.setAdapter(new ArrayAdapter<>(activity, android.R.layout.simple_list_item_multiple_choice, labels));
+        content.addView(list, new LinearLayout.LayoutParams(-1, (int)(245 * activity.getResources().getDisplayMetrics().density)));
+        LinearLayout navigation = new LinearLayout(activity);
+        content.addView(navigation);
+        Button up = new Button(activity);
+        up.setText("Üst klasör");
+        navigation.addView(up);
+        up.setEnabled(!folder.equals("/"));
+        Button enter = new Button(activity);
+        enter.setText("Seçili klasörü aç");
+        navigation.addView(enter);
+        Button all = new Button(activity);
+        all.setText("Tümü");
+        all.setOnClickListener(v -> {
+            for (int i = 0; i < items.length(); i++)
+                list.setItemChecked(i, !items.optJSONObject(i).optString("kind").equals("unsupported"));
+        });
+        navigation.addView(all);
+        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle(folder).setView(content)
+                .setNegativeButton("Kapat", null).setPositiveButton("ZIP oluştur", null)
+                .setNeutralButton("Yerel siteye kopyala", null).create();
+        dialog.show();
+        up.setOnClickListener(v -> {
+            dialog.dismiss();
+            int slash = folder.lastIndexOf('/');
+            showFolder(slash <= 0 ? "/" : folder.substring(0, slash));
+        });
+        enter.setOnClickListener(v -> {
+            JSONArray picked = selection(list);
+            if (picked.length() != 1) { note("Tek bir klasör seçin."); return; }
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item.optString("name").equals(picked.optString(0)) && item.optString("kind").equals("dir")) {
+                    dialog.dismiss();
+                    showFolder((folder.equals("/") ? "" : folder) + "/" + picked.optString(0));
+                    return;
+                }
+            }
+            note("Seçilen öğe bir klasör değil.");
+        });
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            JSONArray picked = selection(list);
+            if (picked.length() == 0) { note("Dosya veya klasör seçin."); return; }
+            dialog.dismiss();
+            transfer("zip", picked);
+        });
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            JSONArray picked = selection(list);
+            if (picked.length() == 0) { note("Dosya veya klasör seçin."); return; }
+            new AlertDialog.Builder(activity).setTitle("Yerel siteye kopyala")
+                    .setMessage("FTP’den gelen dosyalar, yerel sitedeki aynı adlı dosyaların üzerine yazılır. Diğer dosyalar korunur.")
+                    .setNegativeButton("Vazgeç", null).setPositiveButton("Kopyala", (d, which) -> {
+                        dialog.dismiss();
+                        transfer("copy", picked);
+                    }).show();
+        });
+    }
+
+    private JSONArray selection(ListView list) {
+        JSONArray result = new JSONArray();
+        for (int i = 0; i < items.length(); i++)
+            if (list.isItemChecked(i)) result.put(items.optJSONObject(i).optString("name"));
+        return result;
+    }
+
+    private void transfer(String mode, JSONArray selection) {
+        try {
+            JSONObject data = new JSONObject(settings.toString()).put("mode", mode).put("folder", folder)
+                    .put("selected", selection).put("work", "/aws/ftp-work")
+                    .put("target", mode.equals("zip") ? "/aws/ftp-ready.zip" : "/aws/site");
+            run(data, result -> {
+                if (mode.equals("zip")) activity.exportFtpArchive();
+                else note("Seçilen FTP dosyaları yerel siteye kopyalandı.");
+            }, () -> transfer(mode, selection));
+        } catch (JSONException error) { alert("FTP isteği oluşturulamadı.", this::pick); }
+    }
+
+    private interface Result { void accept(JSONObject result); }
+
+    private void run(JSONObject data, Result completed, Runnable retry) {
+        if (!activity.beginFtpOperation()) { note("Önce yerel sunucuyu durdurun."); return; }
+        TextView progress = new TextView(activity);
+        progress.setText("FTP işlemi sürüyor…");
+        progress.setPadding(24, 24, 24, 24);
+        AlertDialog waiting = new AlertDialog.Builder(activity).setTitle("FTP").setView(progress).setCancelable(false).show();
+        WORK.execute(() -> {
+            JSONObject result = null;
+            String failure = null;
+            try { result = execute(data, progress); }
+            catch (Exception error) { failure = error.getMessage(); }
+            finally { activity.endFtpOperation(); }
+            JSONObject reply = result;
+            String message = failure;
+            activity.runOnUiThread(() -> {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                waiting.dismiss();
+                if (reply != null) completed.accept(reply);
+                else alert(message == null ? "FTP işlemi tamamlanamadı." : message, retry);
+            });
+        });
+    }
+
+    private JSONObject execute(JSONObject data, TextView progress) throws Exception {
+        RuntimeFiles.prepare(activity);
+        File files = activity.getFilesDir();
+        File script = new File(files, "ftp-transfer.php");
+        try (InputStream input = activity.getAssets().open("ftp-transfer.php"); OutputStream out = new FileOutputStream(script)) {
+            RuntimeFiles.copy(input, out);
+        }
+        File certificates = new File(files, "ftp-ca.pem");
+        try (InputStream input = activity.getAssets().open("ftp-ca.pem"); OutputStream out = new FileOutputStream(certificates)) {
+            RuntimeFiles.copy(input, out);
+        }
+        String libs = activity.getApplicationInfo().nativeLibraryDir;
+        ProcessBuilder pb = new ProcessBuilder(libs + "/libproot.so", "-0", "--kill-on-exit",
+                "-r", RuntimeFiles.runtime(activity).getPath(), "-w", "/", "-b", "/dev", "-b", "/proc",
+                "-b", files.getPath() + ":/aws", "/usr/bin/php84", "/aws/ftp-transfer.php").redirectErrorStream(true);
+        pb.environment().put("PROOT_LOADER", libs + "/libproot-loader.so");
+        pb.environment().put("PROOT_TMP_DIR", activity.getCacheDir().getPath());
+        pb.environment().put("PROOT_NO_SECCOMP", "1");
+        Process process = pb.start();
+        try {
+            try (Writer writer = new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8)) {
+                writer.write(data.toString());
+                writer.write('\n');
+            }
+            JSONObject reply = null;
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                for (String line; (line = reader.readLine()) != null; ) {
+                    if (!line.startsWith("{")) continue;
+                    JSONObject event = new JSONObject(line);
+                    if (event.has("progress")) {
+                        String value = "Dosyalar: " + event.optInt("progress") + " / " + event.optInt("total");
+                        activity.runOnUiThread(() -> progress.setText(value));
+                    } else reply = event;
+                }
+            }
+            if (reply != null && reply.has("error")) throw new IOException(reply.getString("error"));
+            if (process.waitFor() != 0 || reply == null) throw new IOException("FTP istemcisi tamamlanamadı.");
+            return reply;
+        } finally { if (process.isAlive()) process.destroyForcibly(); }
+    }
+
+    private void alert(String message, Runnable retry) {
+        new AlertDialog.Builder(activity).setTitle("FTP").setMessage(message)
+                .setPositiveButton("Yeniden dene", (d, which) -> retry.run()).setNegativeButton("Kapat", null).show();
+    }
+
+    private void note(String message) {
+        Toast.makeText(activity, message, Toast.LENGTH_LONG).show();
+    }
+}

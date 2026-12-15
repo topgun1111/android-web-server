@@ -16,7 +16,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 
 public final class MainActivity extends Activity {
-    private static final int IMPORT = 7, ALLOW_INSTALL = 8, BACKUP = 9, RESTORE = 10;
+    private static final int IMPORT = 7, ALLOW_INSTALL = 8, BACKUP = 9, RESTORE = 10, FTP_EXPORT = 11;
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private static volatile boolean busy;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -25,7 +25,7 @@ public final class MainActivity extends Activity {
     private LinearLayout[] pages;
     private Button[] tabs;
     private int selectedTab;
-    private Button start, importSite, pullSite, update, openSite, check, backups;
+    private Button start, importSite, pullSite, update, openSite, check, backups, ftpSite;
     private static void updateText(TextView view, String text) {
         if (!text.contentEquals(view.getText())) {
             view.setText(text);
@@ -56,6 +56,7 @@ public final class MainActivity extends Activity {
             update.setEnabled(!busy);
             check.setEnabled(!busy);
             backups.setEnabled(!busy && !WebService.active);
+            ftpSite.setEnabled(!busy && !WebService.active);
             openSite.setEnabled(WebService.ready);
             handler.postDelayed(this, 500);
         }
@@ -143,6 +144,7 @@ public final class MainActivity extends Activity {
         }));
         add(pages[0], "Tanılama", view -> showDiagnostics());
         add(pages[0], "Arka planda çalışma", view -> showBackground());
+        ftpSite = add(pages[2], "FTP’den site al", view -> new FtpScreen(this).open());
         backups = add(pages[2], "Site yedeği", view -> showBackups());
         info(pages[2], "Site aktarımı ve geri yükleme için sunucuyu durdurun.");
         tunnelStatus = info(pages[1], TunnelManager.status);
@@ -327,6 +329,21 @@ public final class MainActivity extends Activity {
         });
     }
 
+    boolean beginFtpOperation() {
+        if (busy || WebService.active) return false;
+        busy = true;
+        return true;
+    }
+
+    void endFtpOperation() { busy = false; }
+
+    void exportFtpArchive() {
+        if (!FtpScreen.archive(this).isFile()) return;
+        Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/zip").putExtra(Intent.EXTRA_TITLE, "ftp-yedek.zip");
+        startActivityForResult(save, FTP_EXPORT);
+    }
+
     private void showBackups() {
         new AlertDialog.Builder(this).setTitle("Site yedeği")
                 .setMessage("ZIP yedeği siteyi ve kayıtları içerir. Parola özeti ve öğrenci kayıtları varsa dosyayı özel tut.")
@@ -385,6 +402,21 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == FTP_EXPORT && result == RESULT_OK && data != null && data.getData() != null) {
+            runTask("FTP ZIP yedeği kaydediliyor…", () -> {
+                try (java.io.InputStream input = new java.io.FileInputStream(FtpScreen.archive(this));
+                     java.io.OutputStream output = getContentResolver().openOutputStream(data.getData(), "wt")) {
+                    if (output == null) throw new java.io.IOException("ZIP hedefi açılamadı.");
+                    RuntimeFiles.copy(input, output);
+                }
+                WebService.status = "FTP ZIP yedeği kaydedildi.";
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed())
+                        Toast.makeText(this, WebService.status, Toast.LENGTH_LONG).show();
+                });
+            });
+            return;
+        }
         if (request == IMPORT && result == RESULT_OK && data != null && !WebService.active) {
             Uri uri = data.getData();
             runTask("Site aktarılıyor…", () -> {

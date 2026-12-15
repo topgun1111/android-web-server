@@ -10,3 +10,5 @@ __pycache__/
 *.pyc
 
 /target/
+
+app/src/main/assets/ftp-ca.pem
