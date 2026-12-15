@@ -290,6 +290,22 @@ public final class MainActivity extends Activity {
         token.setHint("Tünel tokeni (boş: mevcut token)");
         token.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         form.addView(token);
+        add(form, "Panodan token yapıştır", view -> {
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            ClipData clip = clipboard.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) {
+                token.setError("Pano boş. Cloudflare’de Token satırındaki kopyala simgesine basın.");
+                return;
+            }
+            CharSequence value = clip.getItemAt(0).getText();
+            try {
+                token.setText(TunnelManager.parseToken(value == null ? "" : value.toString()));
+                token.setError(null);
+                Toast.makeText(this, "Token panodan alındı. Kaydet’e dokunun.", Toast.LENGTH_SHORT).show();
+            } catch (IllegalArgumentException error) {
+                token.setError(error.getMessage());
+            }
+        });
         CheckBox reconnect = new CheckBox(this);
         reconnect.setText("Otomatik yeniden bağlan");
         reconnect.setChecked(TunnelManager.settings(this).getBoolean("reconnect", true));

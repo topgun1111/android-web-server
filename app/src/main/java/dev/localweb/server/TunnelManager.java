@@ -38,19 +38,36 @@ final class TunnelManager {
             return "HTTPS adresi okunamadı. Adresteki boşlukları kontrol edin.";
         }
 
-        token = token.trim();
-        if (token.isEmpty()) token = settings(c).getString("token", "");
-        if (token.isEmpty()) return "Cloudflare tünel anahtarı boş.";
-
-        // Accept the Windows install command and the tunnel run command copied from Cloudflare.
-        java.util.regex.Matcher command = java.util.regex.Pattern.compile(
-                "(?:^|\\s)(?:--token(?:\\s+|=)|service\\s+install\\s+)[\"']?([A-Za-z0-9_+/=-]{20,8192})(?:[\"']|\\s|$)")
-                .matcher(token);
-        if (command.find()) token = command.group(1);
-        if (!token.matches("[A-Za-z0-9_+/=-]{20,8192}"))
-            return "Tünel anahtarı okunamadı. Cloudflare’de bağlantı komutunu yeniden kopyalayın.";
+        try {
+            token = parseToken(token.isEmpty() ? settings(c).getString("token", "") : token);
+        } catch (IllegalArgumentException invalid) {
+            return invalid.getMessage();
+        }
         return settings(c).edit().putString("address", address).putString("token", token)
                 .putBoolean("reconnect", reconnect).commit() ? null : "Tünel ayarları telefona kaydedilemedi.";
+    }
+
+    static String parseToken(String value) {
+        String token = value.replaceAll("[\\p{Cf}\\u00AD]", "")
+                .replace('\u00A0', ' ').replace('\u202F', ' ')
+                .replace('\u201C', '"').replace('\u201D', '"')
+                .replace('\u2018', '\'').replace('\u2019', '\'').trim();
+        if (token.isEmpty()) throw new IllegalArgumentException("Cloudflare tünel anahtarı boş.");
+        if (token.indexOf('*') >= 0 || token.indexOf('•') >= 0 || token.indexOf('…') >= 0)
+            throw new IllegalArgumentException("Maskeli değer kopyalandı. Tunnel token satırındaki kopyala simgesini kullanın.");
+        java.util.regex.Matcher command = java.util.regex.Pattern.compile(
+                "(?i)(?:^|\\s)(?:--token(?:\\s+|\\s*=\\s*)|service\\s+install\\s+)")
+                .matcher(token);
+        if (command.find()) token = token.substring(command.end()).trim();
+        if (token.length() >= 2 && ((token.startsWith("\"") && token.endsWith("\""))
+                || (token.startsWith("'") && token.endsWith("'")) || (token.startsWith("\u0060") && token.endsWith("\u0060"))))
+            token = token.substring(1, token.length() - 1);
+        token = token.replaceAll("[\\r\\n\\t ]+", "");
+        if (token.matches("(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"))
+            throw new IllegalArgumentException("Tunnel ID kopyalandı. Alt bölümdeki Tunnel token değerini kopyalayın.");
+        if (!token.matches("[A-Za-z0-9_+/=-]{20,8192}"))
+            throw new IllegalArgumentException("Panodaki metin tünel anahtarı biçiminde değil. Token veya bağlantı komutunu yeniden kopyalayın.");
+        return token;
     }
 
     static synchronized void start(Context context) {
