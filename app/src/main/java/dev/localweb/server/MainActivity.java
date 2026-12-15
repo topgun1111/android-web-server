@@ -284,10 +284,12 @@ public final class MainActivity extends Activity {
         address.setHint("https://site.example.com");
         address.setText(TunnelManager.address(this));
         form.addView(address);
+        boolean hasSavedToken = !TunnelManager.settings(this).getString("token", "").isEmpty();
+        if (hasSavedToken) info(form, "Token kayıtlı. Boş bırakırsanız kayıtlı token kullanılır.");
         EditText token = new EditText(this);
         token.setSingleLine(true);
         token.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        token.setHint("Tünel tokeni (boş: mevcut token)");
+        token.setHint(hasSavedToken ? "Yeni tünel tokeni (isteğe bağlı)" : "Tünel tokeni");
         token.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         form.addView(token);
         add(form, "Panodan token yapıştır", view -> {
@@ -318,8 +320,10 @@ public final class MainActivity extends Activity {
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String error = TunnelManager.save(this, address.getText().toString().trim(),
                     token.getText().toString(), reconnect.isChecked());
-            if (error == null) dialog.dismiss();
-            else Toast.makeText(this, error, Toast.LENGTH_LONG).show();
+            if (error == null) {
+                dialog.dismiss();
+                Toast.makeText(this, "Tünel ayarları ve token kaydedildi.", Toast.LENGTH_LONG).show();
+            } else Toast.makeText(this, error, Toast.LENGTH_LONG).show();
         });
     }
 
