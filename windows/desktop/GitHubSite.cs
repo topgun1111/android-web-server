@@ -84,19 +84,18 @@ internal sealed partial class ServerWindow
                 { "work", Path.Combine(Path.GetTempPath(), "rust-github-work") }
             };
             var reply = await Task.Run(() => FtpSiteWindow.ExecuteTransfer(Package, input,
-                message => BeginInvoke((Action)(() => status.Text = message))));
+                message => BeginInvoke((Action)(() => { if (changing) status.Text = message; }))));
             if (changes)
             {
                 bool pending = Convert.ToInt32(reply["changed"]) > 0;
-                var answer = MessageBox.Show(this, (string)reply["summary"], "GitHub tarama sonucu",
-                    pending ? MessageBoxButtons.OKCancel : MessageBoxButtons.OK);
-                if (pending && answer != DialogResult.OK) return;
+                bool approved = FtpSiteWindow.ShowReview(this, "GitHub karşılaştırması", (string)reply["summary"], pending);
+                if (pending && !approved) return;
                 if (pending)
                 {
                     input["scan"] = false;
                     input["review"] = reply["review"];
                     reply = await Task.Run(() => FtpSiteWindow.ExecuteTransfer(Package, input,
-                        message => BeginInvoke((Action)(() => status.Text = message))));
+                        message => BeginInvoke((Action)(() => { if (changing) status.Text = message; }))));
                 }
             }
             string revision = (string)reply["sha"];

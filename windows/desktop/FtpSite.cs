@@ -264,9 +264,8 @@ internal sealed class FtpSiteWindow : Form
             {
                 BeginInvoke((Action)(async () => {
                     bool pending = Convert.ToInt32(reply["changed"]) > 0;
-                    var answer = MessageBox.Show(this, (string)reply["summary"], "FTP tarama sonucu",
-                        pending ? MessageBoxButtons.OKCancel : MessageBoxButtons.OK);
-                    if (!pending || answer != DialogResult.OK) { result.Text = "FTP taraması tamamlandı."; return; }
+                    bool approved = ShowReview(this, "FTP karşılaştırması", (string)reply["summary"], pending);
+                    if (!pending || !approved) { result.Text = "FTP taraması tamamlandı."; return; }
                     input["scan"] = false;
                     input["review"] = reply["review"];
                     await CopyOrArchive(input);
@@ -309,6 +308,29 @@ internal sealed class FtpSiteWindow : Form
             result.Text = copy ? reply["files"] + " dosya kopyalandı, " + reply["unchanged"] + " değişmemiş dosya atlandı." : "ZIP yedeği kaydedildi.";
             MessageBox.Show(this, result.Text, "FTP");
         });
+    }
+
+    internal static bool ShowReview(IWin32Window owner, string title, string details, bool pending)
+    {
+        using (var dialog = new Form { Text = title, ClientSize = new Size(750, 470),
+            MinimumSize = new Size(520, 340), StartPosition = FormStartPosition.CenterParent })
+        {
+            var report = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
+                ScrollBars = ScrollBars.Both, WordWrap = false, Text = details.Replace("\n", Environment.NewLine) };
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48,
+                FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(8) };
+            var close = new Button { Text = "Kapat", Width = 100, DialogResult = DialogResult.Cancel };
+            actions.Controls.Add(close);
+            dialog.CancelButton = close;
+            if (pending)
+            {
+                var apply = new Button { Text = "Değişiklikleri uygula", Width = 165, DialogResult = DialogResult.OK };
+                actions.Controls.Add(apply);
+            }
+            dialog.Controls.Add(report);
+            dialog.Controls.Add(actions);
+            return dialog.ShowDialog(owner) == DialogResult.OK;
+        }
     }
 
     private async Task Work(Dictionary<string, object> input, Action<Dictionary<string, object>> done)

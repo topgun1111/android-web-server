@@ -111,6 +111,8 @@ with tempfile.TemporaryDirectory() as directory:
         os.utime(remote_index, (old_time + 120, old_time + 120))
         preview = run("copy", target=str(site), changes=True, scan=True, selected=[])
         assert preview["changed"] == 1 and "/htdocs/index.php" in preview["summary"], preview
+        assert "Güncellenen dosya" in preview["summary"] and "bayt" in preview["summary"], preview
+        assert str(site / "index.php").replace("\\", "/") in preview["summary"], preview
         assert downloads == [], downloads
         assert (site / "index.php").read_bytes() == sample
         receipt = run("copy", target=str(site), changes=True, conflict="replace",

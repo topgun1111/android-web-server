@@ -381,6 +381,7 @@ function githubRequest(string $url, string $token, string $accept, ?string $dest
     if ($token !== '') $headers[] = 'Authorization: Bearer ' . $token;
     $options = [CURLOPT_USERAGENT => 'Rust-Web-Server', CURLOPT_HTTPHEADER => $headers,
         CURLOPT_FOLLOWLOCATION => false, CURLOPT_CONNECTTIMEOUT => 15, CURLOPT_TIMEOUT => 120,
+        CURLOPT_LOW_SPEED_LIMIT => 1, CURLOPT_LOW_SPEED_TIME => 25,
         CURLOPT_RETURNTRANSFER => true];
     if (is_file(__DIR__ . '/ftp-ca.pem')) $options[CURLOPT_CAINFO] = __DIR__ . '/ftp-ca.pem';
     $output = null;
@@ -394,7 +395,12 @@ function githubRequest(string $url, string $token, string $accept, ?string $dest
         curl_setopt_array($curl, $options);
         $result = curl_exec($curl);
         $status = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
-        if ($result === false || $status !== 200) fail("GitHub isteği başarısız (HTTP $status). Depoyu, dalı ve erişim iznini kontrol edin.");
+        if ($result === false) {
+            $code = curl_errno($curl);
+            if ($code === CURLE_OPERATION_TIMEDOUT) fail('GitHub bağlantısı zaman aşımına uğradı. Ağ bağlantısını kontrol edip tekrar deneyin.');
+            fail("GitHub bağlantısı tamamlanamadı (bağlantı kodu $code).");
+        }
+        if ($status !== 200) fail("GitHub isteği başarısız (HTTP $status). Depoyu, dalı ve erişim iznini kontrol edin.");
         return is_string($result) ? $result : '';
     } finally {
         if (is_resource($output)) fclose($output);
@@ -439,12 +445,24 @@ function gitFileMatches(string $file, array $entry): bool {
     return hash_update_file($hash, $file) && hash_final($hash) === $entry['sha'];
 }
 
+function reviewEntry(string $source, string $destination, array $entry): string {
+    $exists = file_exists($destination) || is_link($destination);
+    $kind = $entry['kind'] ?? 'file';
+    $label = $kind === 'dir' ? 'Yeni klasör' : ($exists ? 'Güncellenen dosya' : 'Yeni dosya');
+    if ($kind === 'file' && is_int($entry['size'])) $label .= ' · ' . number_format($entry['size'], 0, ',', '.') . ' bayt';
+    if ($exists && is_file($destination) && !is_link($destination)) {
+        $previous = filesize($destination);
+        if ($previous !== false) $label .= ' · yerelde ' . number_format($previous, 0, ',', '.') . ' bayt';
+    }
+    if (!empty($entry['modified'])) $label .= ' · FTP zamanı ' . $entry['modified'];
+    return "$label\n$source → $destination";
+}
+
 function changeReview(array $paths, array $version, array $context, array $settings): ?array {
     if (empty($settings['scan']) && !isset($settings['review'])) return null;
     $review = hash('sha256', json_encode([$paths, $version, $context], JSON_THROW_ON_ERROR));
     if (!empty($settings['scan'])) {
-        $label = count($paths) . " değişiklik\n\n" . implode("\n", array_slice($paths, 0, 20));
-        if (count($paths) > 20) $label .= "\n… +" . (count($paths) - 20);
+        $label = count($paths) . " değişiklik\n\n" . implode("\n\n", $paths);
         return ['review' => $review, 'changed' => count($paths), 'summary' => $label];
     }
     if (!hash_equals($review, $settings['review'])) fail('Dosyalar taramadan sonra değişti. Tekrar tarayın.');
@@ -473,18 +491,19 @@ function githubSite(array $settings): array {
     $removed = [];
     foreach ($old as $id => $entry) {
         if (isset($new[$id]) && $new[$id]['path'] === $entry['path']) continue;
-        $protected = $id;
+        $protected = (string)$id;
         while ($protected !== '.' && !isset($skipped[$protected])) $protected = dirname($protected);
         if ($protected === '.' && gitFileMatches($site . '/' . $entry['path'], $entry)) $removed[] = $entry['path'];
     }
     $pending = array_filter($new, static fn($entry) => !gitFileMatches($site . '/' . $entry['path'], $entry));
     $paths = [];
     foreach ($pending as $entry) {
-        $paths[] = (is_file($site . '/' . $entry['path']) ? 'Güncelle: ' : 'Ekle: ') . $entry['path'];
+        $paths[] = reviewEntry($entry['path'], $site . '/' . $entry['path'], $entry);
     }
-    foreach ($removed as $path) $paths[] = 'Kaldır: ' . $path;
+    foreach ($removed as $path) $paths[] = "Kaldırılacak dosya\n" . $site . '/' . $path;
     $review = changeReview($paths, [$sha], [$repo, $site], $settings);
     if ($review !== null) {
+        $review['summary'] = $repo . ' · ' . substr($sha, 0, 12) . "\n" . $review['summary'];
         if ($skipped) {
             $review['summary'] .= "\n\nAtlanan özel GitHub kayıtları: " . count($skipped) . "\n"
                 . implode("\n", array_slice($skipped, 0, 10));
@@ -498,15 +517,23 @@ function githubSite(array $settings): array {
         $entries = [];
         foreach ($pending as $entry) {
             $source = $work . '/' . count($entries);
-            stage('GitHub dosyası indiriliyor: ' . $entry['path']);
-            githubRequest($api . '/git/blobs/' . $entry['sha'], $token, 'application/vnd.github.raw+json', $source);
+            stage('GitHub ' . (count($entries) + 1) . '/' . count($pending) . ' indiriliyor: ' . $entry['path']);
+            try {
+                githubRequest($api . '/git/blobs/' . $entry['sha'], $token, 'application/vnd.github.raw+json', $source);
+            } catch (RuntimeException $error) {
+                fail($entry['path'] . ' — ' . $error->getMessage());
+            }
             $hash = hash_init('sha1');
             hash_update($hash, "blob " . $entry['size'] . "\0");
             if (filesize($source) !== $entry['size'] || !hash_update_file($hash, $source) || hash_final($hash) !== $entry['sha'])
                 fail('GitHub dosyası doğrulanamadı.');
             $entries[] = ['local' => $entry['path'], 'kind' => 'file', 'source' => $source];
         }
-        if ($entries || $removed) mergeSite($entries, $site, $removed);
+        if ($entries || $removed) {
+            stage('İndirme tamamlandı. Yerel site kopyası hazırlanıyor…');
+            mergeSite($entries, $site, $removed);
+            stage('Yerel site güncellendi.');
+        }
         return ['sha' => $sha, 'changed' => count($entries) + count($removed)];
     } finally { removeStaging($work); }
 }
@@ -566,7 +593,7 @@ try {
     }
     $key = hash('sha256', json_encode([$settings['host'], $settings['port'], $settings['user'], $settings['tls'], $folder, $settings['selected']], JSON_THROW_ON_ERROR));
     if ($mode === 'copy' && !empty($settings['changes'])) {
-        $paths = array_map(static fn($entry) => $entry['remote'] . ' → ' . $entry['local'], $entries);
+        $paths = array_map(static fn($entry) => reviewEntry($entry['remote'], $site . '/' . $entry['local'], $entry), $entries);
         $review = changeReview($paths, $snapshot, [$site, $unchanged], $settings);
         if ($review !== null) {
             emit($review + ['unchanged' => $unchanged]);
