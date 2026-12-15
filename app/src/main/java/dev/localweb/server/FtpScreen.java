@@ -176,7 +176,7 @@ final class FtpScreen {
             JSONArray picked = selection(list);
             if (picked.length() == 0) { note("Dosya veya klasör seçin."); return; }
             new AlertDialog.Builder(activity).setTitle("Yerel siteye kopyala")
-                    .setMessage("FTP’den gelen dosyalar, yerel sitedeki aynı adlı dosyaların üzerine yazılır. Diğer dosyalar korunur.")
+                    .setMessage("Seçim yerel siteye aktarılacak. Aynı adlı dosyalar bulunursa nasıl devam edileceğini seçebilirsiniz.")
                     .setNegativeButton("Vazgeç", null).setPositiveButton("Kopyala", (d, which) -> {
                         dialog.dismiss();
                         transfer("copy", picked);
@@ -196,11 +196,25 @@ final class FtpScreen {
             JSONObject data = new JSONObject(settings.toString()).put("mode", mode).put("folder", folder)
                     .put("selected", selection).put("work", "/aws/ftp-work")
                     .put("target", mode.equals("zip") ? "/aws/ftp-ready.zip" : "/aws/" + RuntimeFiles.siteRelative(activity));
-            run(data, result -> {
-                if (mode.equals("zip")) activity.exportFtpArchive();
-                else note("Seçilen FTP dosyaları yerel siteye kopyalandı.");
-            }, () -> transfer(mode, selection));
+            runTransfer(data);
         } catch (JSONException error) { alert("FTP isteği oluşturulamadı.", this::pick); }
+    }
+
+    private void runTransfer(JSONObject data) {
+        run(data, result -> {
+            if (result.has("conflicts")) {
+                String[] labels = {"Mevcut dosyaları koru", "Üzerine yaz", "İki kopyayı da sakla"};
+                String[] policies = {"skip", "replace", "both"};
+                new AlertDialog.Builder(activity)
+                        .setTitle(result.optInt("conflicts") + " aynı adlı dosya • " + result.optInt("identical") + " aynı içerik")
+                        .setItems(labels, (dialog, index) -> {
+                            try { data.put("conflict", policies[index]); runTransfer(data); }
+                            catch (JSONException error) { note("FTP seçimi uygulanamadı."); }
+                        })
+                        .setNegativeButton("İptal", null).show();
+            } else if (data.optString("mode").equals("zip")) activity.exportFtpArchive();
+            else note("Seçilen FTP dosyaları yerel siteye kopyalandı.");
+        }, () -> runTransfer(data));
     }
 
     private interface Result { void accept(JSONObject result); }

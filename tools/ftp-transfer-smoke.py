@@ -81,5 +81,16 @@ with tempfile.TemporaryDirectory() as directory:
         assert (site / "keep.txt").read_text() == "keep"
         assert (site / "index.php").read_bytes() == sample
         assert not backup.exists()
+        (site / "index.php").write_bytes(b"local")
+        conflicts = run("copy", target=str(site))
+        assert conflicts == {"conflicts": 3, "identical": 2}, conflicts
+        assert (site / "index.php").read_bytes() == b"local"
+        assert run("copy", target=str(site), conflict="skip")["ok"]
+        assert (site / "index.php").read_bytes() == b"local"
+        assert run("copy", target=str(site), conflict="both")["ok"]
+        assert (site / "index (FTP 1).php").read_bytes() == sample
+        assert (site / "index.php").read_bytes() == b"local"
+        assert run("copy", target=str(site), conflict="replace")["ok"]
+        assert (site / "index.php").read_bytes() == sample
     finally:
         server.close_all()

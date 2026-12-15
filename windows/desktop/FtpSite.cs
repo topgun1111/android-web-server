@@ -229,16 +229,51 @@ internal sealed class FtpSiteWindow : Form
                 destination = picker.FileName;
             }
         }
-        else if (MessageBox.Show(this, "FTP’den gelen dosyalar, yerel sitedeki aynı adlı dosyaların üzerine yazılır. Diğer dosyalar korunur.",
-                "Yerel siteye kopyala", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
 
         var input = Request(mode, displayedPath);
         input["selected"] = selected.Select(x => x.name).ToArray();
         input["work"] = workspace;
         input["target"] = destination;
-        await Work(input, reply => {
-            if (mode == "copy") SiteCopied = true;
-            result.Text = mode == "zip" ? "ZIP yedeği kaydedildi." : "Seçilen dosyalar yerel siteye kopyalandı.";
+        await CopyOrArchive(input);
+    }
+
+    private Task CopyOrArchive(Dictionary<string, object> input)
+    {
+        return Work(input, reply => {
+            if (reply.ContainsKey("conflicts"))
+            {
+                BeginInvoke((Action)(async () => {
+                    using (var dialog = new Form { Text = "Aynı adlı dosyalar", ClientSize = new Size(575, 115),
+                        FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
+                        MaximizeBox = false, MinimizeBox = false })
+                    {
+                        dialog.Controls.Add(new Label { Left = 12, Top = 14, Width = 548, Height = 25,
+                            Text = reply["conflicts"] + " aynı adlı dosya • " + reply["identical"] + " aynı içerik" });
+                        string[] labels = { "Mevcutları koru", "Üzerine yaz", "İki kopyayı sakla", "İptal" };
+                        string[] policies = { "skip", "replace", "both" };
+                        string policy = null;
+                        for (int i = 0; i < labels.Length; i++)
+                        {
+                            int choice = i;
+                            var button = new Button { Text = labels[i], Left = 12 + i * 138, Top = 53,
+                                Width = 132, Height = 38, DialogResult = i == 3 ? DialogResult.Cancel : DialogResult.OK };
+                            button.Click += delegate { if (choice < policies.Length) policy = policies[choice]; };
+                            dialog.Controls.Add(button);
+                            if (i == 3) dialog.CancelButton = button;
+                        }
+                        if (dialog.ShowDialog(this) != DialogResult.OK || policy == null) {
+                            result.Text = "Yerel kopya iptal edildi.";
+                            return;
+                        }
+                        input["conflict"] = policy;
+                    }
+                    await CopyOrArchive(input);
+                }));
+                return;
+            }
+            bool copy = (string)input["mode"] == "copy";
+            if (copy) SiteCopied = true;
+            result.Text = copy ? "Seçilen dosyalar yerel siteye kopyalandı." : "ZIP yedeği kaydedildi.";
             MessageBox.Show(this, result.Text, "FTP");
         });
     }

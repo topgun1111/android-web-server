@@ -232,6 +232,46 @@ function makeZip(array $entries, string $target): void {
     }
 }
 
+function ftpConflicts(array $entries, string $site, string $policy): array {
+    $count = 0;
+    $identical = 0;
+    $reserved = [];
+    foreach ($entries as $entry) $reserved[strtolower($entry['local'])] = true;
+    $chosen = [];
+    foreach ($entries as $entry) {
+        checkpoint();
+        $path = $site . '/' . $entry['local'];
+        if ($entry['kind'] === 'file' && is_file($path) && !is_link($path)) {
+            $count++;
+            if ($policy === '') {
+                if (filesize($path) === filesize($entry['source'])) {
+                    $hash = hash_file('sha256', $path);
+                    if ($hash !== false && $hash === hash_file('sha256', $entry['source'])) $identical++;
+                }
+            } elseif ($policy === 'skip') {
+                continue;
+            } elseif ($policy === 'both') {
+                $directory = dirname($entry['local']);
+                $name = basename($entry['local']);
+                $dot = strrpos($name, '.');
+                $base = $dot > 0 ? substr($name, 0, $dot) : $name;
+                $extension = $dot > 0 ? substr($name, $dot) : '';
+                for ($n = 1; ; $n++) {
+                    $candidate = ($directory === '.' ? '' : $directory . '/') . $base . ' (FTP ' . $n . ')' . $extension;
+                    $candidatePath = $site . '/' . $candidate;
+                    $key = strtolower($candidate);
+                    if (!isset($reserved[$key]) && !file_exists($candidatePath) && !is_link($candidatePath)) break;
+                    if ($n >= 10000) fail('FTP kopyası için uygun dosya adı bulunamadı.');
+                }
+                $entry['local'] = $candidate;
+                $reserved[$key] = true;
+            }
+        }
+        $chosen[] = $entry;
+    }
+    return [$chosen, $count, $identical];
+}
+
 function removeStaging(string $directory): void {
     if (!is_dir($directory)) return;
     foreach (new FilesystemIterator($directory) as $entry) {
@@ -417,7 +457,20 @@ try {
         fail('FTP dosyaları aktarım sırasında değişti. Aynı seçimi yeniden deneyin.');
     stage($mode === 'zip' ? 'ZIP hazırlanıyor ve doğrulanıyor…' : 'Yerel site hazırlanıyor ve kopyalanıyor…');
     if ($mode === 'zip') makeZip($entries, $settings['target']);
-    else mergeSite($entries, $settings['target']);
+    else {
+        $policy = $settings['conflict'] ?? '';
+        if (!in_array($policy, ['', 'skip', 'replace', 'both'], true)) fail('FTP çakışma seçimi geçersiz.');
+        $site = $settings['target'];
+        $backup = $site . '.ftp-recovery';
+        if (!is_dir($site) && is_dir($backup) && !rename($backup, $site)) fail('Önceki yerel site kurtarılamadı.');
+        stage('Yerel dosyalar karşılaştırılıyor…');
+        [$entries, $count, $identical] = ftpConflicts($entries, $site, $policy);
+        if ($count && $policy === '') {
+            emit(['conflicts' => $count, 'identical' => $identical]);
+            exit;
+        }
+        if ($entries) mergeSite($entries, $site);
+    }
     try { removeStaging($spool); } catch (Throwable) {}
     emit(['ok' => true]);
 } catch (TransferPaused $error) {
