@@ -9,7 +9,17 @@ import java.io.*;
 import java.util.zip.GZIPInputStream;
 
 final class RuntimeFiles {
-    static File site(Context context) { return new File(context.getFilesDir(), "site"); }
+    static String siteName(Context context) {
+        String name = context.getSharedPreferences("site-location", Context.MODE_PRIVATE).getString("name", "");
+        return name.matches("[\\p{L}\\p{N}][\\p{L}\\p{N} _-]{0,59}") ? name : "";
+    }
+
+    static String siteRelative(Context context) {
+        String name = siteName(context);
+        return name.isEmpty() ? "site" : "site-folders/" + name + "/site";
+    }
+
+    static File site(Context context) { return new File(context.getFilesDir(), siteRelative(context)); }
     static File runtime(Context context) { return new File(context.getFilesDir(), "runtime-1"); }
 
     static long copy(InputStream in, OutputStream out) throws IOException {

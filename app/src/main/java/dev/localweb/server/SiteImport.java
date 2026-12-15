@@ -11,8 +11,8 @@ import java.util.zip.ZipInputStream;
 final class SiteImport {
     static void replace(Context context, Uri uri, boolean preserveRecords) throws Exception {
         File site = RuntimeFiles.site(context);
-        File stage = new File(context.getFilesDir(), "site-stage").getCanonicalFile();
-        File backup = new File(context.getFilesDir(), "site-backup");
+        File stage = new File(site.getParentFile(), site.getName() + "-stage").getCanonicalFile();
+        File backup = new File(site.getParentFile(), site.getName() + "-backup");
         if (!site.exists() && backup.exists() && !backup.renameTo(site))
             throw new IOException("Önceki site geri yüklenemedi.");
         RuntimeFiles.delete(stage);

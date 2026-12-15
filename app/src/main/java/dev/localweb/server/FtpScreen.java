@@ -195,7 +195,7 @@ final class FtpScreen {
         try {
             JSONObject data = new JSONObject(settings.toString()).put("mode", mode).put("folder", folder)
                     .put("selected", selection).put("work", "/aws/ftp-work")
-                    .put("target", mode.equals("zip") ? "/aws/ftp-ready.zip" : "/aws/site");
+                    .put("target", mode.equals("zip") ? "/aws/ftp-ready.zip" : "/aws/" + RuntimeFiles.siteRelative(activity));
             run(data, result -> {
                 if (mode.equals("zip")) activity.exportFtpArchive();
                 else note("Seçilen FTP dosyaları yerel siteye kopyalandı.");

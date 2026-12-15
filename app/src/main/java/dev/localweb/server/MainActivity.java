@@ -144,6 +144,7 @@ public final class MainActivity extends Activity {
         }));
         add(pages[0], "Tanılama", view -> showDiagnostics());
         add(pages[0], "Arka planda çalışma", view -> showBackground());
+        add(pages[2], "Site klasörünü seç", view -> showSiteLocation());
         ftpSite = add(pages[2], "FTP’den site al", view -> new FtpScreen(this).open());
         backups = add(pages[2], "Site yedeği", view -> showBackups());
         info(pages[2], "Site aktarımı ve geri yükleme için sunucuyu durdurun.");
@@ -216,6 +217,57 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("Kapat", null).show();
     }
 
+    private void showSiteLocation() {
+        if (busy || WebService.active) {
+            Toast.makeText(this, "Önce yerel sunucuyu durdurun.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        File root = new File(getFilesDir(), "site-folders");
+        String[] folders = root.list((dir, name) -> new File(dir, name).isDirectory()
+                && name.matches("[\\p{L}\\p{N}][\\p{L}\\p{N} _-]{0,59}"));
+        java.util.ArrayList<String> names = new java.util.ArrayList<>();
+        names.add("Varsayılan site klasörü");
+        if (folders != null) {
+            java.util.Arrays.sort(folders);
+            java.util.Collections.addAll(names, folders);
+        }
+        String current = RuntimeFiles.siteName(this);
+        new AlertDialog.Builder(this).setTitle("Site klasörü")
+                .setSingleChoiceItems(names.toArray(new String[0]), current.isEmpty() ? 0 : names.indexOf(current),
+                        (dialog, index) -> {
+                            selectSiteLocation(index == 0 ? "" : names.get(index));
+                            dialog.dismiss();
+                        })
+                .setPositiveButton("Yeni klasör", (dialog, which) -> {
+                    EditText field = new EditText(this);
+                    field.setSingleLine(true);
+                    field.setHint("Klasör adı");
+                    AlertDialog create = new AlertDialog.Builder(this).setTitle("Yeni site klasörü")
+                            .setView(field).setNegativeButton("İptal", null).setPositiveButton("Oluştur", null).show();
+                    create.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                        String name = field.getText().toString().trim();
+                        if (!name.matches("[\\p{L}\\p{N}][\\p{L}\\p{N} _-]{0,59}")) {
+                            field.setError("Harf, rakam, boşluk, tire veya alt çizgi kullanın.");
+                            return;
+                        }
+                        File folder = new File(root, name);
+                        if (!folder.isDirectory() && !folder.mkdirs()) {
+                            field.setError("Klasör oluşturulamadı.");
+                            return;
+                        }
+                        selectSiteLocation(name);
+                        create.dismiss();
+                    });
+                }).setNegativeButton("Kapat", null).show();
+    }
+
+    private void selectSiteLocation(String name) {
+        if (busy || WebService.active) return;
+        getSharedPreferences("site-location", MODE_PRIVATE).edit().putString("name", name).apply();
+        Toast.makeText(this, name.isEmpty() ? "Varsayılan site klasörü seçildi." : "Site klasörü: " + name,
+                Toast.LENGTH_LONG).show();
+    }
+
     private void showGitHubPull() {
         if (busy || WebService.active) return;
         android.content.SharedPreferences saved = getSharedPreferences("github-site", MODE_PRIVATE);
@@ -259,7 +311,7 @@ public final class MainActivity extends Activity {
             }
             boolean changes = mode.getSelectedItemPosition() == 1;
             String previous = repository.equals(saved.getString("repository", "")) &&
-                    ref.equals(saved.getString("ref", "")) ? saved.getString("commit", "") : "";
+                    ref.equals(saved.getString("ref", "")) && RuntimeFiles.siteRelative(this).equals(saved.getString("directory", "")) ? saved.getString("commit", "") : "";
             if (changes && (previous.isEmpty() || !RuntimeFiles.site(this).isDirectory())) {
                 source.setError("Bu depo ve dal için önce tüm siteyi çekin.");
                 return;
@@ -272,14 +324,15 @@ public final class MainActivity extends Activity {
                     org.json.JSONObject input = new org.json.JSONObject()
                             .put("mode", changes ? "github-changes" : "github-head").put("repository", repository)
                             .put("ref", ref).put("token", token).put("previous", previous)
-                            .put("target", "/aws/site").put("work", "/aws/github-work");
+                            .put("target", "/aws/" + RuntimeFiles.siteRelative(this)).put("work", "/aws/github-work");
                     org.json.JSONObject reply = new FtpScreen(this).execute(input, value -> WebService.status = value);
                     String revision = reply.getString("sha");
                     if (!changes) {
                         GitHubSite.download(repository, revision, token, archive);
                         SiteImport.replace(this, Uri.fromFile(archive), true);
                     }
-                    saved.edit().putString("repository", repository).putString("ref", ref).putString("commit", revision).apply();
+                    saved.edit().putString("repository", repository).putString("ref", ref).putString("commit", revision)
+                            .putString("directory", RuntimeFiles.siteRelative(this)).apply();
                     String message = changes ? "Uygulanan dosya değişikliği: " + reply.getInt("changed")
                             : "Site GitHub’dan indirildi ve aktarıldı. Sunucuyu başlatabilirsiniz.";
                     WebService.status = message;

@@ -60,6 +60,10 @@ internal sealed partial class ServerWindow
 
         var previous = site.Text.Trim();
         if (!Directory.Exists(previous)) previous = ManagedSite;
+        if (new DirectoryInfo(previous).Parent == null) { ShowError("Sürücü kökü yerine bir site klasörü seçin."); return; }
+        if (!changes && Directory.Exists(previous) &&
+            MessageBox.Show(this, "Seçilen klasördeki site dosyaları değiştirilecek. Yerel kayıtlar korunur.",
+                "GitHub", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
         var archive = Path.Combine(Path.GetTempPath(), "rust-site-" + Guid.NewGuid().ToString("N") + ".zip");
         changing = true;
         UpdateControls();
@@ -70,15 +74,15 @@ internal sealed partial class ServerWindow
             using (var key = Registry.CurrentUser.OpenSubKey(RegistryPath))
             {
                 if (key != null && Equals(key.GetValue("GitHubRepository"), repository) &&
-                    Equals(key.GetValue("GitHubRef"), branch))
+                    Equals(key.GetValue("GitHubRef"), branch) &&
+                    Equals(key.GetValue("GitHubSiteDirectory"), previous))
                     last = key.GetValue("GitHubSiteCommit", "") as string ?? "";
             }
-            if (changes && (last.Length == 0 || !Directory.Exists(ManagedSite) ||
-                !string.Equals(previous, ManagedSite, StringComparison.OrdinalIgnoreCase)))
+            if (changes && (last.Length == 0 || !Directory.Exists(previous)))
                 throw new IOException("Bu depo ve dal için önce tüm siteyi çekin.");
             var input = new Dictionary<string, object> {
                 { "mode", changes ? "github-changes" : "github-head" }, { "repository", repository },
-                { "ref", branch }, { "token", token }, { "previous", last }, { "target", ManagedSite },
+                { "ref", branch }, { "token", token }, { "previous", last }, { "target", previous },
                 { "work", Path.Combine(Path.GetTempPath(), "rust-github-work") }
             };
             var reply = await Task.Run(() => FtpSiteWindow.ExecuteTransfer(Package, input,
@@ -87,15 +91,16 @@ internal sealed partial class ServerWindow
             if (!changes)
             {
                 await GitHubSite.Download(repository, revision, token, archive);
-                await Task.Run(() => SiteArchive.Import(archive, ManagedSite, previous));
+                await Task.Run(() => SiteArchive.Import(archive, previous, previous));
             }
-            site.Text = ManagedSite;
+            site.Text = previous;
             SaveSettings();
             using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))
             {
                 key.SetValue("GitHubRepository", repository);
                 key.SetValue("GitHubRef", branch);
                 key.SetValue("GitHubSiteCommit", revision);
+                key.SetValue("GitHubSiteDirectory", previous);
             }
             Record("GitHub sitesi güncellendi: " + repository);
             MessageBox.Show(this, changes ? "Uygulanan dosya değişikliği: " + reply["changed"] : "Site güncellendi. Sunucuyu başlatabilirsiniz.", "GitHub");

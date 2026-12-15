@@ -18,6 +18,7 @@ internal sealed partial class ServerWindow
     {
         actions = new MenuStrip { BackColor = Canvas };
         var siteMenu = new ToolStripMenuItem("Site");
+        siteMenu.DropDownItems.Add("Kalıcı site klasörünü seç…", null, delegate { SelectPermanentSite(); });
         siteMenu.DropDownItems.Add("Site ZIP’i aktar…", null, delegate { ImportSite(true); });
         siteMenu.DropDownItems.Add("GitHub’dan siteyi çek…", null, delegate { PullGitHubSite(); });
         siteMenu.DropDownItems.Add("ZIP yedeği al…", null, delegate { BackupSite(); });
@@ -69,25 +70,42 @@ internal sealed partial class ServerWindow
         return false;
     }
 
+    private void SelectPermanentSite()
+    {
+        if (!RequireStopped()) return;
+        using (var dialog = new FolderBrowserDialog { Description = "Web sitesinin kalıcı klasörünü seçin.",
+            SelectedPath = Directory.Exists(site.Text) ? site.Text : "", ShowNewFolderButton = true })
+        {
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            var selected = new DirectoryInfo(dialog.SelectedPath);
+            if (selected.Parent == null) { ShowError("Sürücü kökü yerine bir site klasörü seçin."); return; }
+            site.Text = selected.FullName;
+            SaveSettings();
+            UpdateControls();
+        }
+    }
+
     private async void ImportSite(bool preserve)
     {
         if (!RequireStopped()) return;
         using (var dialog = new OpenFileDialog { Filter = "ZIP dosyası (*.zip)|*.zip", CheckFileExists = true })
         {
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            if (Directory.Exists(ManagedSite) && MessageBox.Show(this,
+            var previous = site.Text.Trim();
+            if (Directory.Exists(previous) && MessageBox.Show(this,
                 preserve ? "Yönetilen site güncellenecek. Mevcut kayıtlar korunur." :
                 "Yönetilen site yedekten geri yüklenecek. Mevcut site içeriği değiştirilecek.",
                 "Site aktarımı", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
             var archive = dialog.FileName;
-            var previous = site.Text.Trim();
             changing = true;
             UpdateControls();
             try
             {
-                await System.Threading.Tasks.Task.Run(() => SiteArchive.Import(archive, ManagedSite, preserve ? previous : null));
-                site.Text = ManagedSite;
+                await System.Threading.Tasks.Task.Run(() => SiteArchive.Import(archive, Directory.Exists(previous) ? previous : ManagedSite, preserve ? previous : null));
+                site.Text = Directory.Exists(previous) ? previous : ManagedSite;
                 SaveSettings();
+                using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))
+                    key.DeleteValue("GitHubSiteCommit", false);
                 Record("Site ZIP’i aktarıldı");
             }
             catch (Exception error) { ShowError(error.Message); }
