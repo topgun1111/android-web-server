@@ -242,6 +242,46 @@ function makeZip(array $entries, string $target): void {
     }
 }
 
+function ftpStamp(array $entry): array {
+    return [$entry['remote'], $entry['size'], $entry['modified']];
+}
+
+function ftpBaseline(string $root, array $settings): string {
+    $key = hash('sha256', json_encode([$settings['host'], $settings['port'], $settings['user'],
+        $settings['tls'], $settings['target']], JSON_THROW_ON_ERROR));
+    return $root . '/baseline-' . $key . '.json';
+}
+
+function ftpUnchanged(array $entry, array $baseline, string $site): bool {
+    $saved = $baseline[$entry['local']] ?? null;
+    $local = $site . '/' . $entry['local'];
+    if ($entry['kind'] === 'dir') return is_dir($local) && !is_link($local);
+    if (!is_array($saved) || !is_int($entry['size']) || $entry['modified'] === ''
+        || ($saved['remote'] ?? null) !== ftpStamp($entry)
+        || !is_file($local) || is_link($local) || filesize($local) !== $entry['size']) return false;
+    $hash = hash_file('sha256', $local);
+    return $hash !== false && $hash === ($saved['hash'] ?? null);
+}
+
+function rememberFtpCopy(string $manifest, array $baseline, array $entries, string $site): void {
+    foreach ($entries as $entry) {
+        if ($entry['kind'] !== 'file') continue;
+        $local = $site . '/' . $entry['local'];
+        $source = hash_file('sha256', $entry['source']);
+        if ($source !== false && is_file($local) && !is_link($local)
+            && hash_file('sha256', $local) === $source) {
+            $baseline[$entry['local']] = ['remote' => ftpStamp($entry), 'hash' => $source];
+        } else {
+            unset($baseline[$entry['local']]);
+        }
+    }
+    $part = $manifest . '.tmp';
+    if (file_put_contents($part, json_encode($baseline, JSON_THROW_ON_ERROR)) === false || !rename($part, $manifest)) {
+        @unlink($part);
+        fail('Aktarım tamamlandı ancak değişiklik kaydı kaydedilemedi.');
+    }
+}
+
 function ftpConflicts(array $entries, string $site, string $policy): array {
     $count = 0;
     $identical = 0;
@@ -301,7 +341,7 @@ function copyTree(string $source, string $target): void {
         elseif (!$entry->isFile() || !copy($entry->getPathname(), $out)) fail('Yerel site kopyalanamadı.');
     }
 }
-function mergeSite(array $entries, string $site, array $removed = []): void {
+function mergeSite(array $entries, string $site, array $removed = [], bool $showPaths = false): void {
     $stage = $site . '.ftp-stage';
     $backup = $site . '.ftp-recovery';
     if (!is_dir($site) && is_dir($backup) && !rename($backup, $site)) fail('Önceki yerel site kurtarılamadı.');
@@ -318,6 +358,7 @@ function mergeSite(array $entries, string $site, array $removed = []): void {
             $target = $stage . '/' . $entry['local'];
             if ($entry['kind'] === 'dir') directories($target);
             else {
+                if ($showPaths) stage($entry['remote'] . ' → ' . $site . '/' . $entry['local']);
                 directories(dirname($target));
                 if (is_dir($target) || !copy($entry['source'], $target)) fail('Seçilen dosya yerel siteye kopyalanamadı.');
             }
@@ -457,32 +498,49 @@ try {
     directories($root);
     $lock = fopen($root . '/transfer.lock', 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) fail('Başka bir FTP aktarımı yapılıyor.');
-    $entries = inventory($ftp, $settings['selected'], $folder, $mode === 'copy');
+    $snapshot = inventory($ftp, $settings['selected'], $folder, $mode === 'copy');
+    $entries = $snapshot;
+    $baseline = [];
+    $unchanged = 0;
+    if ($mode === 'copy') {
+        $site = $settings['target'];
+        $backup = $site . '.ftp-recovery';
+        if (!is_dir($site) && is_dir($backup) && !rename($backup, $site)) fail('Önceki yerel site kurtarılamadı.');
+        $manifest = ftpBaseline($root, $settings);
+        if (is_file($manifest)) $baseline = json_decode((string)file_get_contents($manifest), true) ?: [];
+        if (!empty($settings['changes'])) {
+            stage('FTP ve yerel dosyalar karşılaştırılıyor…');
+            $entries = array_values(array_filter($snapshot, static function ($entry) use ($baseline, $site, &$unchanged) {
+                checkpoint();
+                if (!ftpUnchanged($entry, $baseline, $site)) return true;
+                if ($entry['kind'] === 'file') $unchanged++;
+                return false;
+            }));
+        }
+    }
     $key = hash('sha256', json_encode([$settings['host'], $settings['port'], $settings['user'], $settings['tls'], $folder, $settings['selected']], JSON_THROW_ON_ERROR));
     $spool = $root . '/' . $key;
     $entries = download($ftp, $entries, $spool);
     // Refuse to publish a mixed snapshot if the remote directory changed while reading it.
-    if (array_map(static function ($item) { unset($item['source']); return $item; }, $entries)
-        !== inventory($ftp, $settings['selected'], $folder, $mode === 'copy'))
+    if ($snapshot !== inventory($ftp, $settings['selected'], $folder, $mode === 'copy'))
         fail('FTP dosyaları aktarım sırasında değişti. Aynı seçimi yeniden deneyin.');
     stage($mode === 'zip' ? 'ZIP hazırlanıyor ve doğrulanıyor…' : 'Yerel site hazırlanıyor ve kopyalanıyor…');
     if ($mode === 'zip') makeZip($entries, $settings['target']);
     else {
         $policy = $settings['conflict'] ?? '';
         if (!in_array($policy, ['', 'skip', 'replace', 'both'], true)) fail('FTP çakışma seçimi geçersiz.');
-        $site = $settings['target'];
-        $backup = $site . '.ftp-recovery';
-        if (!is_dir($site) && is_dir($backup) && !rename($backup, $site)) fail('Önceki yerel site kurtarılamadı.');
+        $downloaded = $entries;
         stage('Yerel dosyalar karşılaştırılıyor…');
         [$entries, $count, $identical] = ftpConflicts($entries, $site, $policy);
         if ($count && $policy === '') {
             emit(['conflicts' => $count, 'identical' => $identical]);
             exit;
         }
-        if ($entries) mergeSite($entries, $site);
+        if ($entries) mergeSite($entries, $site, [], true);
+        if ($downloaded) rememberFtpCopy($manifest, $baseline, $downloaded, $site);
     }
     try { removeStaging($spool); } catch (Throwable) {}
-    emit(['ok' => true]);
+    emit(['ok' => true, 'unchanged' => $unchanged, 'files' => count(array_filter($entries, static fn($entry) => $entry['kind'] === 'file'))]);
 } catch (TransferPaused $error) {
     emit(['paused' => true]);
 } catch (Throwable $error) {

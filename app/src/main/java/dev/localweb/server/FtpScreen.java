@@ -120,10 +120,16 @@ final class FtpScreen {
         for (int i = 0; i < items.length(); i++) {
             JSONObject item = items.optJSONObject(i);
             String kind = item.optString("kind");
-            labels.add((kind.equals("dir") ? "▸ " : kind.equals("unsupported") ? "✕ " : "    ") + item.optString("name"));
+            labels.add((kind.equals("dir") ? "▸ " : kind.equals("unsupported") ? "✕ " : "    ") + item.optString("name")
+                    + (kind.equals("file") && !item.isNull("size")
+                    ? "  ·  " + android.text.format.Formatter.formatShortFileSize(activity, item.optLong("size")) : ""));
         }
         LinearLayout content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);
+        TextView target = new TextView(activity);
+        target.setPadding(24, 12, 24, 12);
+        target.setText("Yerel hedef: " + RuntimeFiles.siteRelative(activity));
+        content.addView(target);
         ListView list = new ListView(activity);
         list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
         list.setAdapter(new ArrayAdapter<>(activity, android.R.layout.simple_list_item_multiple_choice, labels));
@@ -144,6 +150,9 @@ final class FtpScreen {
                 list.setItemChecked(i, !items.optJSONObject(i).optString("kind").equals("unsupported"));
         });
         navigation.addView(all);
+        CheckBox changes = new CheckBox(activity);
+        changes.setText("Yalnız değişen dosyaları kopyala");
+        content.addView(changes);
         AlertDialog dialog = new AlertDialog.Builder(activity).setTitle(folder).setView(content)
                 .setNegativeButton("Kapat", null).setPositiveButton("ZIP oluştur", null)
                 .setNeutralButton("Yerel siteye kopyala", null).create();
@@ -170,16 +179,31 @@ final class FtpScreen {
             JSONArray picked = selection(list);
             if (picked.length() == 0) { note("Dosya veya klasör seçin."); return; }
             dialog.dismiss();
-            transfer("zip", picked);
+            transfer("zip", picked, false);
         });
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
             JSONArray picked = selection(list);
             if (picked.length() == 0) { note("Dosya veya klasör seçin."); return; }
-            new AlertDialog.Builder(activity).setTitle("Yerel siteye kopyala")
-                    .setMessage("Seçim yerel siteye aktarılacak. Aynı adlı dosyalar bulunursa nasıl devam edileceğini seçebilirsiniz.")
+            String destination = RuntimeFiles.siteRelative(activity);
+            boolean flatten = false;
+            if (picked.length() == 1) {
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject item = items.optJSONObject(i);
+                    if (picked.optString(0).equals(item.optString("name"))) flatten = item.optString("kind").equals("dir");
+                }
+            }
+            StringBuilder preview = new StringBuilder(changes.isChecked() ? "Yalnız değişen dosyalar\n" : "Tam kopya\n");
+            for (int i = 0; i < Math.min(picked.length(), 8); i++) {
+                String name = picked.optString(i);
+                preview.append(folder.equals("/") ? "" : folder).append('/').append(name).append(" → ")
+                        .append(destination).append(flatten ? "/" : "/" + name).append('\n');
+            }
+            if (picked.length() > 8) preview.append("… +").append(picked.length() - 8);
+            new AlertDialog.Builder(activity).setTitle("FTP kaynak ve hedef")
+                    .setMessage(preview.toString())
                     .setNegativeButton("Vazgeç", null).setPositiveButton("Kopyala", (d, which) -> {
                         dialog.dismiss();
-                        transfer("copy", picked);
+                        transfer("copy", picked, changes.isChecked());
                     }).show();
         });
     }
@@ -191,10 +215,10 @@ final class FtpScreen {
         return result;
     }
 
-    private void transfer(String mode, JSONArray selection) {
+    private void transfer(String mode, JSONArray selection, boolean changes) {
         try {
             JSONObject data = new JSONObject(settings.toString()).put("mode", mode).put("folder", folder)
-                    .put("selected", selection).put("work", "/aws/ftp-work")
+                    .put("selected", selection).put("changes", changes).put("work", "/aws/ftp-work")
                     .put("target", mode.equals("zip") ? "/aws/ftp-ready.zip" : "/aws/" + RuntimeFiles.siteRelative(activity));
             runTransfer(data);
         } catch (JSONException error) { alert("FTP isteği oluşturulamadı.", this::pick); }
@@ -213,7 +237,7 @@ final class FtpScreen {
                         })
                         .setNegativeButton("İptal", null).show();
             } else if (data.optString("mode").equals("zip")) activity.exportFtpArchive();
-            else note("Seçilen FTP dosyaları yerel siteye kopyalandı.");
+            else note(result.optInt("files") + " dosya kopyalandı, " + result.optInt("unchanged") + " değişmemiş dosya atlandı.");
         }, () -> runTransfer(data));
     }
 

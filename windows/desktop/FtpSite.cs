@@ -47,6 +47,8 @@ internal sealed class FtpSiteWindow : Form
     private readonly TextBox path = new TextBox { Text = "/" };
     private readonly CheckBox tls = new CheckBox { Text = "Açık TLS (FTPS)", Checked = true };
     private readonly CheckedListBox items = new CheckedListBox { CheckOnClick = true };
+    private readonly CheckBox changesOnly = new CheckBox { Text = "Yalnız değişen dosyaları kopyala" };
+    private readonly Label targetLabel = new Label { AutoEllipsis = true };
     private readonly Label result = new Label { Text = "FTP hesabınıza bağlanın." };
     private readonly List<Entry> entries = new List<Entry>();
     private readonly ProgressBar activityBar = new ProgressBar { Style = ProgressBarStyle.Marquee, Visible = false };
@@ -66,7 +68,8 @@ internal sealed class FtpSiteWindow : Form
     {
         public string name { get; set; }
         public string kind { get; set; }
-        public override string ToString() { return (kind == "dir" ? "▸ " : kind == "unsupported" ? "✕ " : "    ") + name; }
+        public long? size { get; set; }
+        public override string ToString() { return (kind == "dir" ? "▸ " : kind == "unsupported" ? "✕ " : "    ") + name + (kind == "file" && size.HasValue ? "   ·   " + size.Value.ToString("N0") + " bayt" : ""); }
     }
 
     internal FtpSiteWindow(string package, string destination)
@@ -119,8 +122,13 @@ internal sealed class FtpSiteWindow : Form
             return Task.FromResult(0);
         });
         result.AutoEllipsis = true;
-        pause.SetBounds(18, 507, 128, 32);
-        resume.SetBounds(156, 507, 128, 32);
+        targetLabel.Text = "Yerel hedef: " + SitePath;
+        targetLabel.SetBounds(18, 490, 665, 22);
+        targetLabel.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+        changesOnly.SetBounds(300, 519, 355, 25);
+        changesOnly.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
+        pause.SetBounds(18, 516, 128, 32);
+        resume.SetBounds(156, 516, 128, 32);
         pause.Anchor = resume.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
         pause.Click += delegate {
             if (!busy || pauseMarker == null) return;
@@ -136,7 +144,7 @@ internal sealed class FtpSiteWindow : Form
         activityBar.SetBounds(18, 582, 660, 5);
         activityBar.Anchor = AnchorStyles.Left | AnchorStyles.Bottom | AnchorStyles.Right;
         result.Anchor = AnchorStyles.Left | AnchorStyles.Bottom | AnchorStyles.Right;
-        Controls.AddRange(new Control[] { tls, items, result, activityBar, pause, resume });
+        Controls.AddRange(new Control[] { tls, items, result, activityBar, pause, resume, changesOnly, targetLabel });
         try {
             if (File.Exists(ProfilePath)) {
                 var payload = ProtectedData.Unprotect(File.ReadAllBytes(ProfilePath), null, DataProtectionScope.CurrentUser);
@@ -230,7 +238,18 @@ internal sealed class FtpSiteWindow : Form
             }
         }
 
+        if (mode == "copy")
+        {
+            bool flatten = selected.Length == 1 && selected[0].kind == "dir";
+            string[] mapped = selected.Take(8).Select(x => (displayedPath == "/" ? "" : displayedPath) + "/" + x.name
+                + "  →  " + (flatten ? destination : Path.Combine(destination, x.name))).ToArray();
+            var message = (changesOnly.Checked ? "Yalnız değişen dosyalar" : "Tam kopya") + Environment.NewLine
+                + string.Join(Environment.NewLine, mapped)
+                + (selected.Length > mapped.Length ? Environment.NewLine + "… +" + (selected.Length - mapped.Length) : "");
+            if (MessageBox.Show(this, message, "FTP kaynak ve hedef", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+        }
         var input = Request(mode, displayedPath);
+        input["changes"] = mode == "copy" && changesOnly.Checked;
         input["selected"] = selected.Select(x => x.name).ToArray();
         input["work"] = workspace;
         input["target"] = destination;
@@ -273,7 +292,7 @@ internal sealed class FtpSiteWindow : Form
             }
             bool copy = (string)input["mode"] == "copy";
             if (copy) SiteCopied = true;
-            result.Text = copy ? "Seçilen dosyalar yerel siteye kopyalandı." : "ZIP yedeği kaydedildi.";
+            result.Text = copy ? reply["files"] + " dosya kopyalandı, " + reply["unchanged"] + " değişmemiş dosya atlandı." : "ZIP yedeği kaydedildi.";
             MessageBox.Show(this, result.Text, "FTP");
         });
     }

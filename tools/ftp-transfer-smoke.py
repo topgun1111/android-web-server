@@ -1,4 +1,5 @@
 import hashlib
+import os
 import json
 import subprocess
 import tempfile
@@ -28,9 +29,14 @@ with tempfile.TemporaryDirectory() as directory:
     auth = DummyAuthorizer()
     auth.add_user("test", "fixture", str(remote), perm="elr")
     offsets = []
+    downloads = []
 
     class Handler(FTPHandler):
         authorizer = auth
+
+        def ftp_RETR(self, file):
+            downloads.append(Path(file).name)
+            return super().ftp_RETR(file)
 
         def ftp_REST(self, position):
             offsets.append(int(position))
@@ -93,5 +99,19 @@ with tempfile.TemporaryDirectory() as directory:
         assert (site / "index.php").read_bytes() == b"local"
         assert run("copy", target=str(site), conflict="replace")["ok"]
         assert (site / "index.php").read_bytes() == sample
+        downloads.clear()
+        unchanged = run("copy", target=str(site), changes=True)
+        assert unchanged["unchanged"] == 3 and unchanged["files"] == 0, unchanged
+        assert downloads == [], downloads
+
+        remote_index = htdocs / "index.php"
+        old_time = remote_index.stat().st_mtime
+        replacement = b"x" * len(sample)
+        remote_index.write_bytes(replacement)
+        os.utime(remote_index, (old_time + 120, old_time + 120))
+        receipt = run("copy", target=str(site), changes=True, conflict="replace")
+        assert receipt["unchanged"] == 2 and receipt["files"] == 1, receipt
+        assert downloads == ["index.php"], downloads
+        assert (site / "index.php").read_bytes() == replacement
     finally:
         server.close_all()
