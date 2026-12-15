@@ -109,7 +109,12 @@ with tempfile.TemporaryDirectory() as directory:
         replacement = b"x" * len(sample)
         remote_index.write_bytes(replacement)
         os.utime(remote_index, (old_time + 120, old_time + 120))
-        receipt = run("copy", target=str(site), changes=True, conflict="replace")
+        preview = run("copy", target=str(site), changes=True, scan=True, selected=[])
+        assert preview["changed"] == 1 and "/htdocs/index.php" in preview["summary"], preview
+        assert downloads == [], downloads
+        assert (site / "index.php").read_bytes() == sample
+        receipt = run("copy", target=str(site), changes=True, conflict="replace",
+                      review=preview["review"], selected=[])
         assert receipt["unchanged"] == 2 and receipt["files"] == 1, receipt
         assert downloads == ["index.php"], downloads
         assert (site / "index.php").read_bytes() == replacement

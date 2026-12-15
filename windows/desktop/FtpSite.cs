@@ -223,7 +223,7 @@ internal sealed class FtpSiteWindow : Form
             return;
         }
         var selected = items.CheckedItems.Cast<Entry>().ToArray();
-        if (selected.Length == 0 || selected.Any(x => x.kind == "unsupported"))
+        if ((selected.Length == 0 && (mode != "copy" || !changesOnly.Checked)) || selected.Any(x => x.kind == "unsupported"))
         {
             result.Text = "Normal dosya veya klasör seçin.";
             return;
@@ -244,12 +244,13 @@ internal sealed class FtpSiteWindow : Form
             string[] mapped = selected.Take(8).Select(x => (displayedPath == "/" ? "" : displayedPath) + "/" + x.name
                 + "  →  " + (flatten ? destination : Path.Combine(destination, x.name))).ToArray();
             var message = (changesOnly.Checked ? "Yalnız değişen dosyalar" : "Tam kopya") + Environment.NewLine
-                + string.Join(Environment.NewLine, mapped)
+                + (mapped.Length == 0 ? "Geçerli FTP klasörü otomatik taranacak." : string.Join(Environment.NewLine, mapped))
                 + (selected.Length > mapped.Length ? Environment.NewLine + "… +" + (selected.Length - mapped.Length) : "");
             if (MessageBox.Show(this, message, "FTP kaynak ve hedef", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
         }
         var input = Request(mode, displayedPath);
         input["changes"] = mode == "copy" && changesOnly.Checked;
+        input["scan"] = input["changes"];
         input["selected"] = selected.Select(x => x.name).ToArray();
         input["work"] = workspace;
         input["target"] = destination;
@@ -259,6 +260,19 @@ internal sealed class FtpSiteWindow : Form
     private Task CopyOrArchive(Dictionary<string, object> input)
     {
         return Work(input, reply => {
+            if (reply.ContainsKey("review"))
+            {
+                BeginInvoke((Action)(async () => {
+                    bool pending = Convert.ToInt32(reply["changed"]) > 0;
+                    var answer = MessageBox.Show(this, (string)reply["summary"], "FTP tarama sonucu",
+                        pending ? MessageBoxButtons.OKCancel : MessageBoxButtons.OK);
+                    if (!pending || answer != DialogResult.OK) { result.Text = "FTP taraması tamamlandı."; return; }
+                    input["scan"] = false;
+                    input["review"] = reply["review"];
+                    await CopyOrArchive(input);
+                }));
+                return;
+            }
             if (reply.ContainsKey("conflicts"))
             {
                 BeginInvoke((Action)(async () => {

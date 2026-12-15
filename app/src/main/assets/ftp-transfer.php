@@ -425,6 +425,25 @@ function githubTree(string $api, string $token, string $sha): array {
     return $files;
 }
 
+function gitFileMatches(string $file, array $entry): bool {
+    if (!is_file($file) || is_link($file) || filesize($file) !== $entry['size']) return false;
+    $hash = hash_init('sha1');
+    hash_update($hash, "blob " . $entry['size'] . "\0");
+    return hash_update_file($hash, $file) && hash_final($hash) === $entry['sha'];
+}
+
+function changeReview(array $paths, array $version, array $context, array $settings): ?array {
+    if (empty($settings['scan']) && !isset($settings['review'])) return null;
+    $review = hash('sha256', json_encode([$paths, $version, $context], JSON_THROW_ON_ERROR));
+    if (!empty($settings['scan'])) {
+        $label = count($paths) . " değişiklik\n\n" . implode("\n", array_slice($paths, 0, 20));
+        if (count($paths) > 20) $label .= "\n… +" . (count($paths) - 20);
+        return ['review' => $review, 'changed' => count($paths), 'summary' => $label];
+    }
+    if (!hash_equals($review, $settings['review'])) fail('Dosyalar taramadan sonra değişti. Tekrar tarayın.');
+    return null;
+}
+
 function githubSite(array $settings): array {
     $repo = $settings['repository'];
     $token = $settings['token'];
@@ -439,28 +458,30 @@ function githubSite(array $settings): array {
     $head = json_decode(githubRequest($api . '/commits/' . rawurlencode($ref), $token, 'application/vnd.github+json'), true, 32, JSON_THROW_ON_ERROR);
     $sha = gitSha($head['sha']);
     if ($settings['mode'] === 'github-head') return ['sha' => $sha];
-    $previous = gitSha($settings['previous']);
-    if ($sha === $previous) return ['sha' => $sha, 'changed' => 0];
+    $previous = $settings['previous'];
     $site = $settings['target'];
-    if (!is_dir($site)) fail('Yerel site bulunamadı. Önce tüm siteyi çekin.');
-    $old = githubTree($api, $token, $previous);
+    stage('GitHub dosyaları yerel siteyle karşılaştırılıyor…');
     $new = githubTree($api, $token, $sha);
+    $old = $previous === '' || $previous === $sha ? [] : githubTree($api, $token, gitSha($previous));
     $removed = [];
     foreach ($old as $id => $entry) {
         if (isset($new[$id]) && $new[$id]['path'] === $entry['path']) continue;
-        $file = $site . '/' . $entry['path'];
-        if (!is_file($file) || is_link($file)) continue;
-        $size = filesize($file);
-        $hash = hash_init('sha1');
-        hash_update($hash, "blob $size\0");
-        if (hash_update_file($hash, $file) && hash_final($hash) === $entry['sha']) $removed[] = $entry['path'];
+        if (gitFileMatches($site . '/' . $entry['path'], $entry)) $removed[] = $entry['path'];
     }
+    $pending = array_filter($new, static fn($entry) => !gitFileMatches($site . '/' . $entry['path'], $entry));
+    $paths = [];
+    foreach ($pending as $entry) {
+        $paths[] = (is_file($site . '/' . $entry['path']) ? 'Güncelle: ' : 'Ekle: ') . $entry['path'];
+    }
+    foreach ($removed as $path) $paths[] = 'Kaldır: ' . $path;
+    $review = changeReview($paths, [$sha], [$repo, $site], $settings);
+    if ($review !== null) return $review + ['sha' => $sha];
+    if (!$paths) return ['sha' => $sha, 'changed' => 0];
     $work = $settings['work'] . '/github-' . bin2hex(random_bytes(12));
     directories($work);
     try {
         $entries = [];
-        foreach ($new as $id => $entry) {
-            if (isset($old[$id]) && $old[$id] === $entry) continue;
+        foreach ($pending as $entry) {
             $source = $work . '/' . count($entries);
             stage('GitHub dosyası indiriliyor: ' . $entry['path']);
             githubRequest($api . '/git/blobs/' . $entry['sha'], $token, 'application/vnd.github.raw+json', $source);
@@ -498,14 +519,23 @@ try {
     directories($root);
     $lock = fopen($root . '/transfer.lock', 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) fail('Başka bir FTP aktarımı yapılıyor.');
-    $snapshot = inventory($ftp, $settings['selected'], $folder, $mode === 'copy');
+    if ($mode === 'copy' && !empty($settings['changes']) && !$settings['selected']) {
+        $available = array_column($ftp->list($folder), 'kind', 'name');
+        $settings['selected'] = $folder === '/' && ($available['htdocs'] ?? '') === 'dir'
+            ? ['htdocs'] : array_map('strval', array_keys(array_filter($available, static fn($kind) => $kind !== 'unsupported')));
+    }
+    $snapshot = !$settings['selected'] && !empty($settings['scan']) && $mode === 'copy'
+        ? [] : inventory($ftp, $settings['selected'], $folder, $mode === 'copy');
     $entries = $snapshot;
     $baseline = [];
     $unchanged = 0;
     if ($mode === 'copy') {
         $site = $settings['target'];
         $backup = $site . '.ftp-recovery';
-        if (!is_dir($site) && is_dir($backup) && !rename($backup, $site)) fail('Önceki yerel site kurtarılamadı.');
+        if (!is_dir($site) && is_dir($backup)) {
+            if (!empty($settings['scan'])) fail('Önceki kopya kurtarılmayı bekliyor. Tam kopya işlemini çalıştırın.');
+            if (!rename($backup, $site)) fail('Önceki yerel site kurtarılamadı.');
+        }
         $manifest = ftpBaseline($root, $settings);
         if (is_file($manifest)) $baseline = json_decode((string)file_get_contents($manifest), true) ?: [];
         if (!empty($settings['changes'])) {
@@ -519,6 +549,14 @@ try {
         }
     }
     $key = hash('sha256', json_encode([$settings['host'], $settings['port'], $settings['user'], $settings['tls'], $folder, $settings['selected']], JSON_THROW_ON_ERROR));
+    if ($mode === 'copy' && !empty($settings['changes'])) {
+        $paths = array_map(static fn($entry) => $entry['remote'] . ' → ' . $entry['local'], $entries);
+        $review = changeReview($paths, $snapshot, [$site, $unchanged], $settings);
+        if ($review !== null) {
+            emit($review + ['unchanged' => $unchanged]);
+            exit;
+        }
+    }
     $spool = $root . '/' . $key;
     $entries = download($ftp, $entries, $spool);
     // Refuse to publish a mixed snapshot if the remote directory changed while reading it.

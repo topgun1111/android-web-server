@@ -78,15 +78,27 @@ internal sealed partial class ServerWindow
                     Equals(key.GetValue("GitHubSiteDirectory"), previous))
                     last = key.GetValue("GitHubSiteCommit", "") as string ?? "";
             }
-            if (changes && (last.Length == 0 || !Directory.Exists(previous)))
-                throw new IOException("Bu depo ve dal için önce tüm siteyi çekin.");
             var input = new Dictionary<string, object> {
-                { "mode", changes ? "github-changes" : "github-head" }, { "repository", repository },
+                { "scan", changes }, { "mode", changes ? "github-changes" : "github-head" }, { "repository", repository },
                 { "ref", branch }, { "token", token }, { "previous", last }, { "target", previous },
                 { "work", Path.Combine(Path.GetTempPath(), "rust-github-work") }
             };
             var reply = await Task.Run(() => FtpSiteWindow.ExecuteTransfer(Package, input,
                 message => BeginInvoke((Action)(() => status.Text = message))));
+            if (changes)
+            {
+                bool pending = Convert.ToInt32(reply["changed"]) > 0;
+                var answer = MessageBox.Show(this, (string)reply["summary"], "GitHub tarama sonucu",
+                    pending ? MessageBoxButtons.OKCancel : MessageBoxButtons.OK);
+                if (pending && answer != DialogResult.OK) return;
+                if (pending)
+                {
+                    input["scan"] = false;
+                    input["review"] = reply["review"];
+                    reply = await Task.Run(() => FtpSiteWindow.ExecuteTransfer(Package, input,
+                        message => BeginInvoke((Action)(() => status.Text = message))));
+                }
+            }
             string revision = (string)reply["sha"];
             if (!changes)
             {
@@ -103,7 +115,8 @@ internal sealed partial class ServerWindow
                 key.SetValue("GitHubSiteDirectory", previous);
             }
             Record("GitHub sitesi güncellendi: " + repository);
-            MessageBox.Show(this, changes ? "Uygulanan dosya değişikliği: " + reply["changed"] : "Site güncellendi. Sunucuyu başlatabilirsiniz.", "GitHub");
+            if (!changes || Convert.ToInt32(reply["changed"]) > 0)
+                MessageBox.Show(this, changes ? "Uygulanan dosya değişikliği: " + reply["changed"] : "Site güncellendi. Sunucuyu başlatabilirsiniz.", "GitHub");
         }
         catch (Exception error)
         {

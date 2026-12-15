@@ -183,7 +183,7 @@ final class FtpScreen {
         });
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
             JSONArray picked = selection(list);
-            if (picked.length() == 0) { note("Dosya veya klasör seçin."); return; }
+            if (picked.length() == 0 && !changes.isChecked()) { note("Dosya veya klasör seçin."); return; }
             String destination = RuntimeFiles.siteRelative(activity);
             boolean flatten = false;
             if (picked.length() == 1) {
@@ -198,6 +198,7 @@ final class FtpScreen {
                 preview.append(folder.equals("/") ? "" : folder).append('/').append(name).append(" → ")
                         .append(destination).append(flatten ? "/" : "/" + name).append('\n');
             }
+            if (picked.length() == 0) preview.append("Geçerli FTP klasörü otomatik taranacak.\n");
             if (picked.length() > 8) preview.append("… +").append(picked.length() - 8);
             new AlertDialog.Builder(activity).setTitle("FTP kaynak ve hedef")
                     .setMessage(preview.toString())
@@ -218,7 +219,7 @@ final class FtpScreen {
     private void transfer(String mode, JSONArray selection, boolean changes) {
         try {
             JSONObject data = new JSONObject(settings.toString()).put("mode", mode).put("folder", folder)
-                    .put("selected", selection).put("changes", changes).put("work", "/aws/ftp-work")
+                    .put("selected", selection).put("scan", changes).put("changes", changes).put("work", "/aws/ftp-work")
                     .put("target", mode.equals("zip") ? "/aws/ftp-ready.zip" : "/aws/" + RuntimeFiles.siteRelative(activity));
             runTransfer(data);
         } catch (JSONException error) { alert("FTP isteği oluşturulamadı.", this::pick); }
@@ -226,7 +227,15 @@ final class FtpScreen {
 
     private void runTransfer(JSONObject data) {
         run(data, result -> {
-            if (result.has("conflicts")) {
+            if (result.has("review")) {
+                AlertDialog.Builder review = new AlertDialog.Builder(activity).setTitle("FTP tarama sonucu")
+                        .setMessage(result.optString("summary")).setNegativeButton("Kapat", null);
+                if (result.optInt("changed") > 0) review.setPositiveButton("Kopyala", (dialog, which) -> {
+                    try { data.put("scan", false).put("review", result.getString("review")); runTransfer(data); }
+                    catch (JSONException error) { note("Tarama sonucu uygulanamadı."); }
+                });
+                review.show();
+            } else if (result.has("conflicts")) {
                 String[] labels = {"Mevcut dosyaları koru", "Üzerine yaz", "İki kopyayı da sakla"};
                 String[] policies = {"skip", "replace", "both"};
                 new AlertDialog.Builder(activity)

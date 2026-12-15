@@ -312,38 +312,67 @@ public final class MainActivity extends Activity {
             boolean changes = mode.getSelectedItemPosition() == 1;
             String previous = repository.equals(saved.getString("repository", "")) &&
                     ref.equals(saved.getString("ref", "")) && RuntimeFiles.siteRelative(this).equals(saved.getString("directory", "")) ? saved.getString("commit", "") : "";
-            if (changes && (previous.isEmpty() || !RuntimeFiles.site(this).isDirectory())) {
-                source.setError("Bu depo ve dal için önce tüm siteyi çekin.");
-                return;
-            }
             secret.setText("");
             dialog.dismiss();
-            runTask("Site GitHub’dan çekiliyor…", () -> {
+            String directory = RuntimeFiles.siteRelative(this);
+            if (!changes) {
+                applyGitHub(repository, ref, token, previous, directory, null);
+                return;
+            }
+            runTask("GitHub dosyaları taranıyor…", () -> {
+                org.json.JSONObject input = githubInput(repository, ref, token, previous, directory, true)
+                        .put("scan", true);
+                org.json.JSONObject result = new FtpScreen(this).execute(input, value -> WebService.status = value);
+                WebService.status = "GitHub taraması tamamlandı.";
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    AlertDialog.Builder review = new AlertDialog.Builder(this).setTitle("GitHub tarama sonucu")
+                            .setMessage(result.optString("summary")).setNegativeButton("Kapat", null);
+                    if (result.optInt("changed") > 0) review.setPositiveButton("Güncelle", (d, which) ->
+                            applyGitHub(repository, ref, token, previous, directory, result.optString("review")));
+                    review.show();
+                });
+            });
+        });
+    }
+
+    private org.json.JSONObject githubInput(String repository, String ref, String token,
+            String previous, String directory, boolean changes) throws org.json.JSONException {
+        return new org.json.JSONObject().put("mode", changes ? "github-changes" : "github-head")
+                .put("repository", repository).put("ref", ref).put("token", token).put("previous", previous)
+                .put("target", "/aws/" + directory).put("work", "/aws/github-work");
+    }
+
+    private void applyGitHub(String repository, String ref, String token,
+            String previous, String directory, String review) {
+        if (busy || WebService.active || !directory.equals(RuntimeFiles.siteRelative(this))) {
+            Toast.makeText(this, "Önce sunucuyu durdurup site klasörünü tekrar kontrol edin.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        runTask("Site GitHub’dan çekiliyor…", () -> {
+            org.json.JSONObject input = githubInput(repository, ref, token, previous, directory, review != null);
+            if (review != null) input.put("review", review);
+            org.json.JSONObject reply = new FtpScreen(this).execute(input, value -> WebService.status = value);
+            String revision = reply.getString("sha");
+            if (review == null) {
                 File archive = File.createTempFile("github-site-", ".zip", getCacheDir());
                 try {
-                    org.json.JSONObject input = new org.json.JSONObject()
-                            .put("mode", changes ? "github-changes" : "github-head").put("repository", repository)
-                            .put("ref", ref).put("token", token).put("previous", previous)
-                            .put("target", "/aws/" + RuntimeFiles.siteRelative(this)).put("work", "/aws/github-work");
-                    org.json.JSONObject reply = new FtpScreen(this).execute(input, value -> WebService.status = value);
-                    String revision = reply.getString("sha");
-                    if (!changes) {
-                        GitHubSite.download(repository, revision, token, archive);
-                        SiteImport.replace(this, Uri.fromFile(archive), true);
-                    }
-                    saved.edit().putString("repository", repository).putString("ref", ref).putString("commit", revision)
-                            .putString("directory", RuntimeFiles.siteRelative(this)).apply();
-                    String message = changes ? "Uygulanan dosya değişikliği: " + reply.getInt("changed")
-                            : "Site GitHub’dan indirildi ve aktarıldı. Sunucuyu başlatabilirsiniz.";
-                    WebService.status = message;
-                    runOnUiThread(() -> {
-                        if (isFinishing() || isDestroyed()) return;
-                        new AlertDialog.Builder(this).setTitle("Site güncellendi")
-                                .setMessage(message).setPositiveButton("Tamam", null).show();
-                    });
+                    GitHubSite.download(repository, revision, token, archive);
+                    SiteImport.replace(this, Uri.fromFile(archive), true);
                 } finally {
                     if (!archive.delete()) Diagnostics.add("Geçici GitHub arşivi silinemedi");
                 }
+            }
+            getSharedPreferences("github-site", MODE_PRIVATE).edit()
+                    .putString("repository", repository).putString("ref", ref).putString("commit", revision)
+                    .putString("directory", directory).apply();
+            String message = review != null ? "Uygulanan dosya değişikliği: " + reply.getInt("changed")
+                    : "Site GitHub’dan indirildi ve aktarıldı. Sunucuyu başlatabilirsiniz.";
+            WebService.status = message;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                new AlertDialog.Builder(this).setTitle("Site güncellendi")
+                        .setMessage(message).setPositiveButton("Tamam", null).show();
             });
         });
     }
