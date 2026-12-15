@@ -29,11 +29,12 @@ try {
     $framework = Split-Path $reference -Parent
     $appVersion = (Get-Content -LiteralPath (Join-Path $repo 'rust-release-version.txt') -Raw).Trim()
     if ($appVersion -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid application version: $appVersion" }
+    $iconPath = Join-Path $repo 'windows\desktop\rust.ico'
     $versionSource = Join-Path $stage 'version.cs'
     Set-Content -LiteralPath $versionSource -Encoding utf8 -Value ('[assembly: System.Reflection.AssemblyVersion("' + $appVersion + '.0")]')
     $references = @('/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Security.dll', "/reference:$reference",
         "/reference:$framework\System.IO.Compression.dll", "/reference:$framework\System.IO.Compression.FileSystem.dll")
-    & $compiler /nologo /target:winexe /codepage:65001 @references "/out:$desktop" @sources $versionSource
+    & $compiler /nologo /target:winexe /codepage:65001 @references "/win32icon:$iconPath" "/out:$desktop" @sources $versionSource
     if ($LASTEXITCODE -ne 0) { throw "Windows desktop build failed: $LASTEXITCODE" }
     $runtimeConfig = Join-Path $sourceDirectory 'app.config'
     Copy-Item -LiteralPath $runtimeConfig -Destination ($desktop + '.config')

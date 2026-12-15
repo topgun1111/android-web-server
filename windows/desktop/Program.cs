@@ -41,6 +41,7 @@ internal sealed partial class ServerWindow : Form
     private ServerWindow()
     {
         Text = "Rust Web Server";
+        Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Segoe UI", 10);

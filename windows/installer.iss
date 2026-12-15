@@ -22,6 +22,7 @@ RestartApplications=no
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=desktop\rust.ico
 OutputDir={#OutputDir}
 OutputBaseFilename=rust-web-server-windows-x64-setup
 UninstallDisplayIcon={app}\Rust Web Server.exe
