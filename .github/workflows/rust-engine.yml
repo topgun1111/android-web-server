@@ -190,8 +190,21 @@ jobs:
           python3 tools/delta.py rust-web-server.apk "$VERSION_CODE"
           gh release upload "$RELEASE_TAG" rust-web-server.apk update.json --clobber
 
+  ftp-transfer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: curl, zip
+      - name: Verify FTP transfer, ZIP and recovery
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ftp-test"
+          "$RUNNER_TEMP/ftp-test/bin/pip" install pyftpdlib==2.1.0
+          "$RUNNER_TEMP/ftp-test/bin/python" tools/ftp-transfer-smoke.py
   publish:
-    needs: [release-plan, windows, android-engine, android-app]
+    needs: [release-plan, windows, android-engine, android-app, ftp-transfer]
     if: needs.release-plan.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
