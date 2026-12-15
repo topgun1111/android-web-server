@@ -6,7 +6,21 @@ function emit(array $message): void {
     echo json_encode($message, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE), PHP_EOL;
     flush();
 }
-function stage(string $status): void { emit(['status' => $status]); }
+final class TransferPaused extends RuntimeException {}
+
+function paused(): bool {
+    $marker = $GLOBALS['pauseMarker'] ?? '';
+    if ($marker === '') return false;
+    clearstatcache(true, $marker);
+    return is_file($marker);
+}
+function checkpoint(): void {
+    if (paused()) throw new TransferPaused('FTP aktarımı duraklatıldı.');
+}
+function stage(string $status): void {
+    checkpoint();
+    emit(['status' => $status]);
+}
 function fail(string $message): never { throw new RuntimeException($message); }
 function directories(string $path): void {
     if (!is_dir($path) && !mkdir($path, 0700, true) && !is_dir($path)) fail('Yerel klasör oluşturulamadı.');
@@ -33,6 +47,7 @@ final class FtpReader {
     private function request(string $path, array $options): void {
         $url = 'ftp://' . $this->settings['host'] . ':' . $this->settings['port']
             . implode('/', array_map('rawurlencode', explode('/', $path)));
+        checkpoint();
         $curl = curl_init($url);
         $defaults = [
             CURLOPT_USERNAME => $this->settings['user'], CURLOPT_PASSWORD => $this->settings['password'],
@@ -40,10 +55,12 @@ final class FtpReader {
             CURLOPT_SSL_VERIFYPEER => true, CURLOPT_SSL_VERIFYHOST => 2, CURLOPT_FTP_SKIP_PASV_IP => true,
             CURLOPT_CONNECTTIMEOUT => 15, CURLOPT_LOW_SPEED_LIMIT => 1, CURLOPT_LOW_SPEED_TIME => 45,
             CURLOPT_FOLLOWLOCATION => false, CURLOPT_NOSIGNAL => true,
+            CURLOPT_NOPROGRESS => false, CURLOPT_PROGRESSFUNCTION => static fn() => paused() ? 1 : 0,
         ];
         if (is_file(__DIR__ . '/ftp-ca.pem')) $defaults[CURLOPT_CAINFO] = __DIR__ . '/ftp-ca.pem';
         curl_setopt_array($curl, $options + $defaults);
         if (curl_exec($curl) === false) {
+            checkpoint();
             $code = curl_errno($curl);
             $ftp = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
             throw new RuntimeException("FTP işlemi tamamlanamadı (bağlantı kodu $code, FTP $ftp).", $code);
@@ -104,6 +121,7 @@ final class FtpReader {
         try {
             $last = 0;
             $progress = static function ($curl, $total, $received) use (&$last, $offset, $remote): int {
+                if (paused()) return 1;
                 $now = microtime(true);
                 if ($received > 0 && $now - $last >= 0.5) {
                     $last = $now;
@@ -176,6 +194,7 @@ function download(FtpReader $ftp, array $entries, string $spool): array {
                 $last = null;
                 break;
             } catch (RuntimeException $error) {
+                if ($error instanceof TransferPaused) throw $error;
                 $last = $error;
                 if ($offset && in_array($error->getCode(), [33, 36], true)) @unlink($part);
                 if ($attempt < 2) {
@@ -196,6 +215,7 @@ function makeZip(array $entries, string $target): void {
     if ($zip->open($part, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) fail('Geçici ZIP açılamadı.');
     try {
         foreach ($entries as $entry) {
+            checkpoint();
             $ok = $entry['kind'] === 'dir' ? $zip->addEmptyDir($entry['local']) : $zip->addFile($entry['source'], $entry['local']);
             if (!$ok) fail('Bir dosya ZIP’e eklenemedi.');
         }
@@ -204,6 +224,7 @@ function makeZip(array $entries, string $target): void {
         $count = $zip->numFiles;
         $zip->close();
         if ($count !== count($entries)) fail('ZIP dosya sayısı beklenenle eşleşmedi.');
+        checkpoint();
         if (!rename($part, $target)) fail('ZIP yerelde kaydedilemedi.');
     } catch (Throwable $error) {
         if (is_file($part)) @unlink($part);
@@ -224,6 +245,7 @@ function copyTree(string $source, string $target): void {
     directories($target);
     foreach (new FilesystemIterator($source) as $entry) {
         if ($entry->isLink()) fail('Yerel site içinde sembolik bağlantı var.');
+        checkpoint();
         $out = $target . '/' . $entry->getFilename();
         if ($entry->isDir()) copyTree($entry->getPathname(), $out);
         elseif (!$entry->isFile() || !copy($entry->getPathname(), $out)) fail('Yerel site kopyalanamadı.');
@@ -242,6 +264,7 @@ function mergeSite(array $entries, string $site, array $removed = []): void {
             if (is_file($file) && !unlink($file)) fail('Eski site dosyası kaldırılamadı.');
         }
         foreach ($entries as $entry) {
+            checkpoint();
             $target = $stage . '/' . $entry['local'];
             if ($entry['kind'] === 'dir') directories($target);
             else {
@@ -249,6 +272,7 @@ function mergeSite(array $entries, string $site, array $removed = []): void {
                 if (is_dir($target) || !copy($entry['source'], $target)) fail('Seçilen dosya yerel siteye kopyalanamadı.');
             }
         }
+        checkpoint();
         removeStaging($backup);
         if (is_dir($site) && !rename($site, $backup)) fail('Mevcut site yedeklenemedi.');
         if (!rename($stage, $site)) {
@@ -369,6 +393,7 @@ try {
         emit(githubSite($settings));
         exit;
     }
+    $GLOBALS['pauseMarker'] = $settings['pause'] ?? '';
     stage('FTP sunucusuna bağlanılıyor…');
     $ftp = new FtpReader($settings);
     $folder = remotePath($settings['folder']);
@@ -395,6 +420,8 @@ try {
     else mergeSite($entries, $settings['target']);
     try { removeStaging($spool); } catch (Throwable) {}
     emit(['ok' => true]);
+} catch (TransferPaused $error) {
+    emit(['paused' => true]);
 } catch (Throwable $error) {
     emit(['error' => $error instanceof RuntimeException ? $error->getMessage() : 'FTP işlemi tamamlanamadı. Ayarları ve boş disk alanını kontrol edin.']);
     exit(1);

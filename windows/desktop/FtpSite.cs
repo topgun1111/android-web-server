@@ -50,6 +50,10 @@ internal sealed class FtpSiteWindow : Form
     private readonly Label result = new Label { Text = "FTP hesabınıza bağlanın." };
     private readonly List<Entry> entries = new List<Entry>();
     private readonly ProgressBar activityBar = new ProgressBar { Style = ProgressBarStyle.Marquee, Visible = false };
+    private readonly Button pause = new Button { Text = "Duraklat", Enabled = false };
+    private readonly Button resume = new Button { Text = "Devam et", Enabled = false };
+    private Func<Task> pausedOperation;
+    private string pauseMarker;
     private bool busy;
     private bool listed;
     private string displayedPath;
@@ -71,9 +75,9 @@ internal sealed class FtpSiteWindow : Form
         SitePath = destination;
         Text = "FTP’den site al";
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(705, 550);
+        ClientSize = new Size(705, 594);
         Font = new Font("Segoe UI", 10);
-        MinimumSize = new Size(720, 590);
+        MinimumSize = new Size(720, 634);
         AddField("Sunucu", host, 18, 18, 275);
         AddField("Port", port, 310, 18, 94);
         tls.SetBounds(425, 42, 210, 29);
@@ -115,11 +119,24 @@ internal sealed class FtpSiteWindow : Form
             return Task.FromResult(0);
         });
         result.AutoEllipsis = true;
-        result.SetBounds(18, 514, 660, 24);
-        activityBar.SetBounds(18, 541, 660, 5);
+        pause.SetBounds(18, 507, 128, 32);
+        resume.SetBounds(156, 507, 128, 32);
+        pause.Anchor = resume.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
+        pause.Click += delegate {
+            if (!busy || pauseMarker == null) return;
+            try {
+                File.WriteAllBytes(pauseMarker, new byte[0]);
+                pause.Enabled = false;
+                result.Text = "Duraklatılıyor…";
+            } catch (IOException) { result.Text = "Duraklatma isteği gönderilemedi."; }
+            catch (UnauthorizedAccessException) { result.Text = "Duraklatma isteği gönderilemedi."; }
+        };
+        resume.Click += async delegate { if (!busy && pausedOperation != null) await pausedOperation(); };
+        result.SetBounds(18, 555, 660, 24);
+        activityBar.SetBounds(18, 582, 660, 5);
         activityBar.Anchor = AnchorStyles.Left | AnchorStyles.Bottom | AnchorStyles.Right;
         result.Anchor = AnchorStyles.Left | AnchorStyles.Bottom | AnchorStyles.Right;
-        Controls.AddRange(new Control[] { tls, items, result, activityBar });
+        Controls.AddRange(new Control[] { tls, items, result, activityBar, pause, resume });
         try {
             if (File.Exists(ProfilePath)) {
                 var payload = ProtectedData.Unprotect(File.ReadAllBytes(ProfilePath), null, DataProtectionScope.CurrentUser);
@@ -228,15 +245,29 @@ internal sealed class FtpSiteWindow : Form
 
     private async Task Work(Dictionary<string, object> input, Action<Dictionary<string, object>> done)
     {
+        try { Directory.CreateDirectory(workspace); }
+        catch (Exception error) { result.Text = "FTP çalışma klasörü açılamadı: " + error.GetType().Name; return; }
+        pauseMarker = Path.Combine(workspace, "pause-" + Guid.NewGuid().ToString("N"));
+        input["pause"] = pauseMarker;
+        pausedOperation = null;
         busy = true;
         activityBar.Visible = true;
         result.Text = "FTP işlemi sürüyor…";
         foreach (Control control in Controls) if (control != result) control.Enabled = false;
+        pause.Enabled = true;
         try
         {
             while (true)
             {
-                try { done(await Task.Run(() => Execute(input))); break; }
+                try {
+                    var reply = await Task.Run(() => Execute(input));
+                    if (reply.ContainsKey("paused")) {
+                        result.Text = "FTP işlemi duraklatıldı.";
+                        pausedOperation = () => Work(input, done);
+                    }
+                    else done(reply);
+                    break;
+                }
                 catch (Exception error)
                 {
                     result.Text = "FTP işlemi tamamlanamadı.";
@@ -248,7 +279,11 @@ internal sealed class FtpSiteWindow : Form
         finally
         {
             foreach (Control control in Controls) control.Enabled = true;
+            pause.Enabled = false;
+            resume.Enabled = pausedOperation != null;
             activityBar.Visible = false;
+            try { File.Delete(pauseMarker); } catch (IOException) {} catch (UnauthorizedAccessException) {}
+            pauseMarker = null;
             busy = false;
         }
     }

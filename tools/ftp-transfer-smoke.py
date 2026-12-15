@@ -60,7 +60,13 @@ with tempfile.TemporaryDirectory() as directory:
         prefix = 8192
         (spool / (key(["/htdocs/index.php", index["size"], index["modified"]]) + ".part")).write_bytes(sample[:prefix])
         archive = root / "website.zip"
-        assert run("zip", target=str(archive))["ok"]
+        pause = root / "pause"
+        pause.touch()
+        assert run("zip", target=str(archive), pause=str(pause))["paused"]
+        assert not archive.exists()
+        assert any(spool.glob("*.part"))
+        pause.unlink()
+        assert run("zip", target=str(archive), pause=str(pause))["ok"]
         assert prefix in offsets, offsets
         with zipfile.ZipFile(archive) as saved:
             assert saved.testzip() is None

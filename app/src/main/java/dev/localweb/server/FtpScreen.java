@@ -210,19 +210,40 @@ final class FtpScreen {
         TextView progress = new TextView(activity);
         progress.setText("FTP işlemi sürüyor…");
         progress.setPadding(24, 24, 24, 24);
-        AlertDialog waiting = new AlertDialog.Builder(activity).setTitle("FTP").setView(progress).setCancelable(false).show();
+        String markerName = "ftp-pause-" + java.util.UUID.randomUUID();
+        File marker = new File(activity.getFilesDir(), markerName);
+        try { data.put("pause", "/aws/" + markerName); }
+        catch (JSONException error) { activity.endFtpOperation(); note("FTP isteği oluşturulamadı."); return; }
+        AlertDialog waiting = new AlertDialog.Builder(activity).setTitle("FTP").setView(progress).setCancelable(false)
+                .setNegativeButton("Duraklat", null).show();
+        waiting.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(view -> {
+            try {
+                if (marker.createNewFile() || marker.isFile()) {
+                    view.setEnabled(false);
+                    progress.setText("Duraklatılıyor…");
+                }
+            } catch (IOException error) { note("Duraklatma isteği gönderilemedi."); }
+        });
         WORK.execute(() -> {
             JSONObject result = null;
             String failure = null;
             try { result = execute(data, value -> activity.runOnUiThread(() -> progress.setText(value))); }
             catch (Exception error) { failure = error.getMessage(); }
-            finally { activity.endFtpOperation(); }
+            finally {
+                marker.delete();
+                activity.endFtpOperation();
+            }
             JSONObject reply = result;
             String message = failure;
             activity.runOnUiThread(() -> {
                 if (activity.isFinishing() || activity.isDestroyed()) return;
                 waiting.dismiss();
-                if (reply != null) completed.accept(reply);
+                if (reply != null && reply.optBoolean("paused")) {
+                    new AlertDialog.Builder(activity).setTitle("FTP duraklatıldı")
+                            .setMessage("İndirilen dosyalar korundu.")
+                            .setPositiveButton("Devam et", (d, which) -> run(data, completed, retry))
+                            .setNegativeButton("Kapat", null).show();
+                } else if (reply != null) completed.accept(reply);
                 else alert(message == null ? "FTP işlemi tamamlanamadı." : message, retry);
             });
         });
