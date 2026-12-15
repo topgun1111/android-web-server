@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Web.Script.Serialization;
 using System;
 using System.Diagnostics;
 using System.Drawing;
@@ -36,6 +39,7 @@ internal sealed partial class ServerWindow
         tunnelToggle = new ToolStripMenuItem("Cloudflare tünelini aç…");
         tunnelToggle.Click += delegate { if (tunnel == null) ConfigureTunnel(); else StopTunnel(); };
         hosting.DropDownItems.Add(tunnelToggle);
+        hosting.DropDownItems.Add("Cloudflare tünel ayarları…", null, delegate { ConfigureTunnel(true); });
         hosting.DropDownItems.Add("HTTPS adresini kopyala", null, delegate {
             if (tunnelReady && !string.IsNullOrEmpty(tunnelAddress)) Clipboard.SetText(tunnelAddress);
             else ShowError("Önce tüneli bağlayın.");
@@ -126,17 +130,42 @@ internal sealed partial class ServerWindow
         MessageBox.Show(this, message, useLan.Checked ? "Yerel ağ adresleri" : "Yerel ağ erişimi kapalı");
     }
 
-    private void ConfigureTunnel()
+    private const string TunnelProfileValue = "CloudflareTunnelProfile";
+
+    private void ConfigureTunnel(bool settingsOnly = false)
     {
-        if (!ready || changing) { ShowError("Önce yerel sunucuyu başlatın."); return; }
+        if (!settingsOnly && (!ready || changing)) { ShowError("Önce yerel sunucuyu başlatın."); return; }
         using (var dialog = new Form { Text = "Cloudflare tüneli", Width = 540, Height = 285,
             StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog })
         {
-            var binary = new TextBox { Left = 16, Top = 47, Width = 400, Text = Path.Combine(Package, "cloudflared.exe") };
+            string bundled = Path.Combine(Package, "cloudflared.exe");
+            var binary = new TextBox { Left = 16, Top = 47, Width = 400, Text = bundled };
             var select = new Button { Left = 423, Top = 45, Width = 80, Text = "Seç…" };
             var address = new TextBox { Left = 16, Top = 104, Width = 487 };
             var token = new TextBox { Left = 16, Top = 160, Width = 487, UseSystemPasswordChar = true };
-            var ok = new Button { Left = 385, Top = 197, Width = 118, Text = "Bağlan", DialogResult = DialogResult.OK };
+            var ok = new Button { Left = 385, Top = 197, Width = 118, Text = settingsOnly ? "Kaydet" : "Bağlan", DialogResult = DialogResult.OK };
+            var serializer = new JavaScriptSerializer();
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(RegistryPath))
+                {
+                    var encrypted = key == null ? null : key.GetValue(TunnelProfileValue) as byte[];
+                    if (encrypted != null)
+                    {
+                        var payload = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);
+                        var profile = serializer.Deserialize<string[]>(Encoding.UTF8.GetString(payload));
+                        if (profile == null || profile.Length != 3) throw new InvalidDataException();
+                        if (!string.IsNullOrEmpty(profile[0])) binary.Text = profile[0];
+                        address.Text = profile[1];
+                        token.Text = profile[2];
+                    }
+                }
+            }
+            catch (Exception error)
+            {
+                Record("Cloudflare ayarları okunamadı: " + error.GetType().Name);
+                ShowError("Kayıtlı Cloudflare ayarları okunamadı. Bilgileri tekrar girin.");
+            }
             select.Click += delegate {
                 using (var picker = new OpenFileDialog { Filter = "Cloudflared (cloudflared*.exe)|cloudflared*.exe" })
                     if (picker.ShowDialog(dialog) == DialogResult.OK) binary.Text = picker.FileName;
@@ -149,18 +178,36 @@ internal sealed partial class ServerWindow
             dialog.AcceptButton = ok;
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
             Uri uri;
-            if (!File.Exists(binary.Text) || !Uri.TryCreate(address.Text.Trim(), UriKind.Absolute, out uri)
+            if (!File.Exists(binary.Text.Trim()) || !Uri.TryCreate(address.Text.Trim(), UriKind.Absolute, out uri)
                     || uri.Scheme != "https" || !string.IsNullOrEmpty(uri.UserInfo) || string.IsNullOrWhiteSpace(token.Text))
             {
                 ShowError("Cloudflared dosyası, HTTPS adresi ve tünel anahtarı gerekli.");
                 return;
             }
+            try
+            {
+                string chosenBinary = binary.Text.Trim();
+                var profile = new[] { string.Equals(chosenBinary, bundled, StringComparison.OrdinalIgnoreCase)
+                    ? "" : chosenBinary, uri.AbsoluteUri, token.Text.Trim() };
+                var payload = Encoding.UTF8.GetBytes(serializer.Serialize(profile));
+                var encrypted = ProtectedData.Protect(payload, null, DataProtectionScope.CurrentUser);
+                using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))
+                    key.SetValue(TunnelProfileValue, encrypted, RegistryValueKind.Binary);
+                Record("Cloudflare tünel ayarları kaydedildi");
+            }
+            catch (Exception error)
+            {
+                Record("Cloudflare ayarları kaydedilemedi: " + error.GetType().Name);
+                ShowError("Cloudflare tünel ayarları kaydedilemedi.");
+                return;
+            }
+            if (settingsOnly) { MessageBox.Show(this, "Cloudflare tünel ayarları kaydedildi.", "Cloudflare"); return; }
             if (MessageBox.Show(this, "Tünel bu siteyi internete açar. Devam etmeden önce Cloudflare Access politikasının siteyi koruduğunu doğrulayın.",
                 "İnternet erişimi", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
             try
             {
                 tunnelPort = AvailablePort(0, 1, IPAddress.Loopback);
-                var start = new ProcessStartInfo(binary.Text, "tunnel --no-autoupdate --metrics 127.0.0.1:" + tunnelPort + " run")
+                var start = new ProcessStartInfo(binary.Text.Trim(), "tunnel --no-autoupdate --metrics 127.0.0.1:" + tunnelPort + " run")
                     { UseShellExecute = false, CreateNoWindow = true };
                 start.EnvironmentVariables["TUNNEL_TOKEN"] = token.Text.Trim();
                 tunnel = Process.Start(start);
