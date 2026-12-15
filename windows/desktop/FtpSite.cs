@@ -324,7 +324,8 @@ internal sealed class FtpSiteWindow : Form
             bool copy = (string)input["mode"] == "copy";
             if (copy) SiteCopied = true;
             result.Text = copy ? reply["files"] + " dosya kopyalandı, " + reply["unchanged"] + " değişmemiş dosya atlandı." : "ZIP yedeği kaydedildi.";
-            MessageBox.Show(this, result.Text, "FTP");
+            string totals = reply.ContainsKey("totals") ? Environment.NewLine + Environment.NewLine + reply["totals"] : "";
+            MessageBox.Show(this, result.Text + totals, "FTP");
         });
     }
 

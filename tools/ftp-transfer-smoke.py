@@ -118,6 +118,7 @@ with tempfile.TemporaryDirectory() as directory:
         receipt = run("copy", target=str(site), changes=True, conflict="replace",
                       review=preview["review"], sync=True, selected=[])
         assert receipt["unchanged"] == 2 and receipt["files"] == 1, receipt
+        assert receipt["remoteFiles"] == 3 and receipt["localFiles"] > receipt["remoteFiles"], receipt
         assert downloads == ["index.php"], downloads
         assert (site / "index.php").read_bytes() == replacement
         # A site copied outside the app has no FTP comparison record yet.
@@ -136,6 +137,9 @@ with tempfile.TemporaryDirectory() as directory:
         downloads.clear()
         repeated = run("copy", target=str(external), changes=True, sync=True, selected=[])
         assert repeated["files"] == 0 and downloads == [], repeated
+        no_changes = run("copy", target=str(external), changes=True, sync=True, selected=[], scan=True)
+        assert "Uzak kaynakta taranan dosya: 3" in no_changes["summary"], no_changes
+        assert "Yerel site klasöründeki dosya: 3" in no_changes["summary"], no_changes
     finally:
         server.close_all()
 

@@ -119,7 +119,9 @@ internal sealed partial class ServerWindow
             }
             Record("GitHub sitesi güncellendi: " + repository);
             if (!changes || Convert.ToInt32(reply["changed"]) > 0)
-                MessageBox.Show(this, changes ? "Uygulanan dosya değişikliği: " + reply["changed"] : "Site güncellendi. Sunucuyu başlatabilirsiniz.", "GitHub");
+                MessageBox.Show(this, changes ? "Uygulanan dosya değişikliği: " + reply["changed"]
+                    + (reply.ContainsKey("totals") ? Environment.NewLine + Environment.NewLine + reply["totals"] : "")
+                    : "Site güncellendi. Sunucuyu başlatabilirsiniz.", "GitHub");
         }
         catch (Exception error)
         {

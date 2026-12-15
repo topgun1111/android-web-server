@@ -465,6 +465,22 @@ function reviewEntry(string $source, string $destination, array $entry): string 
     return "$label\n$source → $destination";
 }
 
+function syncCounts(int $remote, string $site): array {
+    $local = 0;
+    try {
+        if (is_dir($site)) {
+            $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($site, FilesystemIterator::SKIP_DOTS));
+            foreach ($files as $file) {
+                if ($file->isFile() && !$file->isLink()) $local++;
+            }
+        }
+    } catch (UnexpectedValueException $error) {
+        $local = null;
+    }
+    return ['remoteFiles' => $remote, 'localFiles' => $local,
+        'totals' => 'Uzak kaynakta taranan dosya: ' . $remote . "\nYerel site klasöründeki dosya: " . ($local ?? 'Sayılamadı')];
+}
+
 function changeReview(array $paths, array $version, array $context, array $settings): ?array {
     if (empty($settings['scan']) && !isset($settings['review'])) return null;
     $review = hash('sha256', json_encode([$paths, $version, $context], JSON_THROW_ON_ERROR));
@@ -515,9 +531,10 @@ function githubSite(array $settings): array {
             $review['summary'] .= "\n\nAtlanan özel GitHub kayıtları: " . count($skipped) . "\n"
                 . implode("\n", array_slice($skipped, 0, 10));
         }
+        if (!empty($settings['sync']) && !$paths) $review['summary'] .= "\n" . syncCounts(count($new), $site)['totals'];
         return $review + ['sha' => $sha];
     }
-    if (!$paths) return ['sha' => $sha, 'changed' => 0];
+    if (!$paths) return ['sha' => $sha, 'changed' => 0] + (!empty($settings['sync']) ? syncCounts(count($new), $site) : []);
     $work = $settings['work'] . '/github-' . bin2hex(random_bytes(12));
     directories($work);
     try {
@@ -541,7 +558,8 @@ function githubSite(array $settings): array {
             mergeSite($entries, $site, $removed);
             stage('Yerel site güncellendi.');
         }
-        return ['sha' => $sha, 'changed' => count($entries) + count($removed)];
+        return ['sha' => $sha, 'changed' => count($entries) + count($removed)]
+            + (!empty($settings['sync']) ? syncCounts(count($new), $site) : []);
     } finally { removeStaging($work); }
 }
 
@@ -619,6 +637,10 @@ try {
         if ($review !== null) {
             $review['summary'] = (count($paths) - $verify) . " yeni veya farklı boyutlu öğe · $verify içerik doğrulaması · $unchanged aynı dosya\n\n"
                 . implode("\n\n", $paths);
+            if (!empty($settings['sync']) && !$paths) {
+                $remote = count(array_filter($snapshot, static fn($entry) => $entry['kind'] === 'file'));
+                $review['summary'] .= "\n" . syncCounts($remote, $site)['totals'];
+            }
             emit($review + ['unchanged' => $unchanged]);
             exit;
         }
@@ -652,7 +674,12 @@ try {
         if ($downloaded) rememberFtpCopy($manifest, $baseline, $downloaded, $site);
     }
     try { removeStaging($spool); } catch (Throwable) {}
-    emit(['ok' => true, 'unchanged' => $unchanged, 'files' => count(array_filter($entries, static fn($entry) => $entry['kind'] === 'file'))]);
+    $reply = ['ok' => true, 'unchanged' => $unchanged, 'files' => count(array_filter($entries, static fn($entry) => $entry['kind'] === 'file'))];
+    if ($mode === 'copy' && !empty($settings['sync'])) {
+        $remote = count(array_filter($snapshot, static fn($entry) => $entry['kind'] === 'file'));
+        $reply += syncCounts($remote, $site);
+    }
+    emit($reply);
 } catch (TransferPaused $error) {
     emit(['paused' => true]);
 } catch (Throwable $error) {

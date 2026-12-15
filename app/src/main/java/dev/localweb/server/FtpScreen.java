@@ -254,7 +254,15 @@ final class FtpScreen {
                         })
                         .setNegativeButton("İptal", null).show();
             } else if (data.optString("mode").equals("zip")) activity.exportFtpArchive();
-            else note(result.optInt("files") + " dosya kopyalandı, " + result.optInt("unchanged") + " değişmemiş dosya atlandı.");
+            else {
+                String message = result.optInt("files") + " dosya kopyalandı, "
+                        + result.optInt("unchanged") + " değişmemiş dosya atlandı.";
+                if (result.has("totals")) {
+                    new AlertDialog.Builder(activity).setTitle("Eşitleme tamamlandı")
+                            .setMessage(message + "\n\n" + result.optString("totals"))
+                            .setPositiveButton("Kapat", null).show();
+                } else note(message);
+            }
         }, () -> runTransfer(data));
     }
 

@@ -372,11 +372,12 @@ public final class MainActivity extends Activity {
                     .putString("directory", directory).apply();
             String message = review != null ? "Uygulanan dosya değişikliği: " + reply.getInt("changed")
                     : "Site GitHub’dan indirildi ve aktarıldı. Sunucuyu başlatabilirsiniz.";
+            String summary = reply.has("totals") ? message + "\n\n" + reply.optString("totals") : message;
             WebService.status = message;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 new AlertDialog.Builder(this).setTitle("Site güncellendi")
-                        .setMessage(message).setPositiveButton("Tamam", null).show();
+                        .setMessage(summary).setPositiveButton("Tamam", null).show();
             });
         });
     }
