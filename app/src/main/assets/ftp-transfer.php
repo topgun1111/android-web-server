@@ -483,7 +483,7 @@ function githubSite(array $settings): array {
     $head = json_decode(githubRequest($api . '/commits/' . rawurlencode($ref), $token, 'application/vnd.github+json'), true, 32, JSON_THROW_ON_ERROR);
     $sha = gitSha($head['sha']);
     if ($settings['mode'] === 'github-head') return ['sha' => $sha];
-    $previous = $settings['previous'];
+    $previous = !empty($settings['sync']) ? '' : $settings['previous'];
     $site = $settings['target'];
     stage('GitHub dosyaları yerel siteyle karşılaştırılıyor…');
     [$new, $skipped] = githubTree($api, $token, $sha);
@@ -562,13 +562,16 @@ try {
     directories($root);
     $lock = fopen($root . '/transfer.lock', 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) fail('Başka bir FTP aktarımı yapılıyor.');
+    $strip = $mode === 'copy' && empty($settings['sync']);
     if ($mode === 'copy' && !empty($settings['changes']) && !$settings['selected']) {
         $available = array_column($ftp->list($folder), 'kind', 'name');
-        $settings['selected'] = $folder === '/' && ($available['htdocs'] ?? '') === 'dir'
+        $useHtdocs = $folder === '/' && ($available['htdocs'] ?? '') === 'dir';
+        $settings['selected'] = $useHtdocs
             ? ['htdocs'] : array_map('strval', array_keys(array_filter($available, static fn($kind) => $kind !== 'unsupported')));
+        if ($useHtdocs) $strip = true;
     }
     $snapshot = !$settings['selected'] && !empty($settings['scan']) && $mode === 'copy'
-        ? [] : inventory($ftp, $settings['selected'], $folder, $mode === 'copy');
+        ? [] : inventory($ftp, $settings['selected'], $folder, $strip);
     $entries = $snapshot;
     $baseline = [];
     $unchanged = 0;
@@ -603,7 +606,7 @@ try {
     $spool = $root . '/' . $key;
     $entries = download($ftp, $entries, $spool);
     // Refuse to publish a mixed snapshot if the remote directory changed while reading it.
-    if ($snapshot !== inventory($ftp, $settings['selected'], $folder, $mode === 'copy'))
+    if ($snapshot !== inventory($ftp, $settings['selected'], $folder, $strip))
         fail('FTP dosyaları aktarım sırasında değişti. Aynı seçimi yeniden deneyin.');
     stage($mode === 'zip' ? 'ZIP hazırlanıyor ve doğrulanıyor…' : 'Yerel site hazırlanıyor ve kopyalanıyor…');
     if ($mode === 'zip') makeZip($entries, $settings['target']);

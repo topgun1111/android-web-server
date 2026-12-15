@@ -153,9 +153,16 @@ final class FtpScreen {
         CheckBox changes = new CheckBox(activity);
         changes.setText("Yalnız değişen dosyaları kopyala");
         content.addView(changes);
+        Button sync = new Button(activity);
+        sync.setText("Karşıdan eşitle");
+        content.addView(sync);
         AlertDialog dialog = new AlertDialog.Builder(activity).setTitle(folder).setView(content)
                 .setNegativeButton("Kapat", null).setPositiveButton("ZIP oluştur", null)
                 .setNeutralButton("Yerel siteye kopyala", null).create();
+        sync.setOnClickListener(view -> {
+            dialog.dismiss();
+            transfer("copy", new JSONArray(), true, true);
+        });
         dialog.show();
         up.setOnClickListener(v -> {
             dialog.dismiss();
@@ -179,7 +186,7 @@ final class FtpScreen {
             JSONArray picked = selection(list);
             if (picked.length() == 0) { note("Dosya veya klasör seçin."); return; }
             dialog.dismiss();
-            transfer("zip", picked, false);
+            transfer("zip", picked, false, false);
         });
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
             JSONArray picked = selection(list);
@@ -204,7 +211,7 @@ final class FtpScreen {
                     .setMessage(preview.toString())
                     .setNegativeButton("Vazgeç", null).setPositiveButton("Kopyala", (d, which) -> {
                         dialog.dismiss();
-                        transfer("copy", picked, changes.isChecked());
+                        transfer("copy", picked, changes.isChecked(), false);
                     }).show();
         });
     }
@@ -216,10 +223,11 @@ final class FtpScreen {
         return result;
     }
 
-    private void transfer(String mode, JSONArray selection, boolean changes) {
+    private void transfer(String mode, JSONArray selection, boolean changes, boolean sync) {
         try {
             JSONObject data = new JSONObject(settings.toString()).put("mode", mode).put("folder", folder)
-                    .put("selected", selection).put("scan", changes).put("changes", changes).put("work", "/aws/ftp-work")
+                    .put("selected", selection).put("scan", changes).put("changes", changes)
+                    .put("sync", sync).put("conflict", sync ? "replace" : "").put("work", "/aws/ftp-work")
                     .put("target", mode.equals("zip") ? "/aws/ftp-ready.zip" : "/aws/" + RuntimeFiles.siteRelative(activity));
             runTransfer(data);
         } catch (JSONException error) { alert("FTP isteği oluşturulamadı.", this::pick); }

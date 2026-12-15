@@ -17,7 +17,7 @@ internal sealed partial class ServerWindow
     {
         if (!RequireStopped()) return;
         string repository, branch, token;
-        bool changes;
+        bool changes, sync;
         using (var dialog = new Form { Text = "GitHub’dan siteyi çek", ClientSize = new Size(510, 280),
             StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false, MinimizeBox = false })
@@ -27,6 +27,8 @@ internal sealed partial class ServerWindow
             var secret = new TextBox { Left = 18, Top = 155, Width = 470, AccessibleName = "GitHub token", UseSystemPasswordChar = true };
             var pull = new Button { Left = 368, Top = 231, Width = 120, Height = 32,
                 Text = "Siteyi çek", DialogResult = DialogResult.OK };
+            var syncButton = new Button { Left = 18, Top = 231, Width = 155, Height = 32,
+                Text = "Karşıdan eşitle", DialogResult = DialogResult.Yes };
             using (var key = Registry.CurrentUser.OpenSubKey(RegistryPath))
             {
                 if (key != null)
@@ -42,13 +44,15 @@ internal sealed partial class ServerWindow
                 MakeLabel("GitHub deposu (kullanıcı/depo)",18,18,465,22,10,Ink,true), source,
                 MakeLabel("Dal veya etiket (boşsa varsayılan dal)",18,74,465,22,10,Ink,true), reference,
                 MakeLabel("Özel depo için okuma tokeni (kaydedilmez)",18,130,465,22,10,Ink,true), secret,
-                MakeLabel("Mevcut yerel kayıtlar korunur.",18,236,330,22,10,Muted,false), method, pull
+                method, syncButton, pull
             });
             dialog.AcceptButton = pull;
-            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            var decision = dialog.ShowDialog(this);
+            if (decision != DialogResult.OK && decision != DialogResult.Yes) return;
+            sync = decision == DialogResult.Yes;
             try { repository = GitHubSite.Repository(source.Text); }
             catch (ArgumentException error) { ShowError(error.Message); return; }
-            changes = method.SelectedIndex == 1;
+            changes = sync || method.SelectedIndex == 1;
             branch = reference.Text.Trim();
             token = secret.Text.Trim();
             if (token.Length != 0 && !Regex.IsMatch(token, @"\A[A-Za-z0-9_]+\z"))
@@ -79,7 +83,7 @@ internal sealed partial class ServerWindow
                     last = key.GetValue("GitHubSiteCommit", "") as string ?? "";
             }
             var input = new Dictionary<string, object> {
-                { "scan", changes }, { "mode", changes ? "github-changes" : "github-head" }, { "repository", repository },
+                { "scan", changes }, { "sync", sync }, { "mode", changes ? "github-changes" : "github-head" }, { "repository", repository },
                 { "ref", branch }, { "token", token }, { "previous", last }, { "target", previous },
                 { "work", Path.Combine(Path.GetTempPath(), "rust-github-work") }
             };
@@ -106,7 +110,7 @@ internal sealed partial class ServerWindow
             }
             site.Text = previous;
             SaveSettings();
-            using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))
+            if (!sync) using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))
             {
                 key.SetValue("GitHubRepository", repository);
                 key.SetValue("GitHubRef", branch);

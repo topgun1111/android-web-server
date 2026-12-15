@@ -125,8 +125,9 @@ internal sealed class FtpSiteWindow : Form
         targetLabel.Text = "Yerel hedef: " + SitePath;
         targetLabel.SetBounds(18, 490, 665, 22);
         targetLabel.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
-        changesOnly.SetBounds(300, 519, 355, 25);
+        changesOnly.SetBounds(288, 519, 220, 25);
         changesOnly.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
+        ButtonAt("Karşıdan eşitle", 510, 516, 174, SyncFromFtp);
         pause.SetBounds(18, 516, 128, 32);
         resume.SetBounds(156, 516, 128, 32);
         pause.Anchor = resume.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
@@ -213,6 +214,23 @@ internal sealed class FtpSiteWindow : Form
             listed = true;
             result.Text = entries.Count + " öğe · Klasörü açmak için çift tıklayın.";
         });
+    }
+
+    private Task SyncFromFtp()
+    {
+        if (!tls.Checked && connection != ConnectionStamp() && MessageBox.Show(this,
+                "FTP parolası bu bağlantıda ağdan şifrelenmeden geçer.", "Şifresiz FTP",
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
+            return Task.FromResult(0);
+        var input = Request("copy", path.Text.Trim());
+        input["changes"] = true;
+        input["scan"] = true;
+        input["selected"] = new string[0];
+        input["sync"] = true;
+        input["conflict"] = "replace";
+        input["work"] = workspace;
+        input["target"] = SitePath;
+        return CopyOrArchive(input);
     }
 
     private async Task Transfer(string mode)
