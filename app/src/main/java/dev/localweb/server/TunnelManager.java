@@ -11,6 +11,8 @@ import java.net.*;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.TimeUnit;
 
 /** Supervised, explicitly started named tunnel. Never logs credentials. */
@@ -85,7 +87,8 @@ final class TunnelManager {
                     runOnce(c);
                 } catch (Exception e) {
                     if (shouldRun()) {
-                        status = "Tünel hatası: " + e.getClass().getSimpleName();
+                        status = "No active DNS".equals(e.getMessage()) ? "Telefonda etkin bir DNS sunucusu bulunamadı."
+                                : "Tünel başlatılamadı (" + e.getClass().getSimpleName() + ").";
                         Diagnostics.add(status);
                     }
                 } finally {
@@ -98,7 +101,7 @@ final class TunnelManager {
                 }
                 if (!shouldRun() || !settings(c).getBoolean("reconnect", true)) break;
                 retries++;
-                status = "Yeniden bağlanılıyor (" + retries + ")…";
+                status = "Yeniden bağlanılıyor (" + retries + ")… " + status;
                 Diagnostics.add(status);
                 long delay = Math.min(30, 1L << Math.min(5, retries));
                 for (int i = 0; i < delay * 4 && shouldRun(); i++) Thread.sleep(250);
@@ -135,7 +138,7 @@ final class TunnelManager {
                 "printf 'AWS_TUNNEL_GROUP=%s\\n' \"$$\"; exec \"$@\"", "aws-tunnel",
                 libs + "/libproot.so", "-0", "--kill-on-exit", "-r", root.getPath(), "-w", "/",
                 "-b", "/dev", "-b", "/proc", "-b", resolv.getPath() + ":/etc/resolv.conf",
-                "/cloudflared", "tunnel", "--no-autoupdate", "--protocol", "http2",
+                "/cloudflared", "tunnel", "--no-autoupdate", "--protocol", "auto",
                 "--metrics", "127.0.0.1:" + metrics, "run"));
         ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
         builder.environment().put("PROOT_LOADER", libs + "/libproot-loader.so");
@@ -148,6 +151,7 @@ final class TunnelManager {
             if (!shouldRun()) return;
             launched = process = builder.start();
         }
+        AtomicReference<String> failure = new AtomicReference<>();
         Thread output = new Thread(() -> {
             try (BufferedReader lines = new BufferedReader(new InputStreamReader(launched.getInputStream()))) {
                 String line;
@@ -159,9 +163,11 @@ final class TunnelManager {
                             if (!shouldRun()) killGroup();
                         }
                     } else if (line.contains("Registered tunnel connection")) {
+                        failure.set(null);
                         Diagnostics.add("Cloudflare bağlantısı kaydedildi");
-                    } else if (line.contains("ERR ")) {
-                        Diagnostics.add("Cloudflare istemcisi bağlantı hatası bildirdi");
+                    } else {
+                        String reason = failureReason(line);
+                        if (reason != null && !reason.equals(failure.getAndSet(reason))) Diagnostics.add(reason);
                     }
                     // Do not persist raw cloudflared output: it may contain sensitive details.
                 }
@@ -175,18 +181,39 @@ final class TunnelManager {
             if (online) offlineSince = android.os.SystemClock.elapsedRealtime();
             if (connected != online) Diagnostics.add(online ? "Tünel hazır" : "Tünel bağlantısı kesildi");
             connected = online;
-            status = online ? "Tünel bağlı" : "Cloudflare bağlantısı bekleniyor…";
+            status = online ? "Tünel bağlı" : failure.get() != null ? failure.get() : "Cloudflare bağlantısı bekleniyor…";
             if (!online && android.os.SystemClock.elapsedRealtime() - offlineSince > 90000) {
-                status = "Tünel bağlantısı zaman aşımı";
+                status = failure.get() != null ? failure.get() : "Tünel bağlantısı zaman aşımı";
                 break;
             }
             Thread.sleep(1500);
         }
         if (shouldRun() && !launched.isAlive()) {
-            status = "Tünel işlemi kapandı (kod " + launched.exitValue() + ")";
+            output.join(500);
+            String detail = failure.get();
+            status = (detail == null ? "Tünel işlemi kapandı" : detail) + " (kod " + launched.exitValue() + ")";
             Diagnostics.add(status);
         }
     }
+    private static String failureReason(String line) {
+        String lower = line.toLowerCase(Locale.ROOT);
+        if (lower.contains("invalid tunnel token") || lower.contains("token is not valid")
+                || lower.contains("invalid token") || lower.contains("failed to parse token")
+                || lower.contains("tunnel credentials") || lower.contains("unauthorized"))
+            return "Cloudflare tünel anahtarını kabul etmedi.";
+        if (lower.contains("no such host") || lower.contains("could not resolve")
+                || lower.contains("lookup ") && (lower.contains("failed") || lower.contains("timeout")))
+            return "Telefon Cloudflare adresini DNS üzerinden çözemedi.";
+        if (lower.contains("x509:") || lower.contains("certificate signed") || lower.contains("tls handshake"))
+            return "Cloudflare ile güvenli TLS bağlantısı kurulamadı.";
+        if (lower.contains("7844") && (lower.contains("timeout") || lower.contains("failed")
+                || lower.contains("refused") || lower.contains("unreachable")))
+            return "Cloudflare’in 7844 bağlantı noktasına ulaşılamadı.";
+        if (lower.startsWith("proot error") || lower.startsWith("proot fatal"))
+            return "Android, Cloudflare istemcisini çalıştıramadı (PRoot).";
+        return null;
+    }
+
     private static boolean ready(int port) {
         HttpURLConnection request = null;
         try {
