@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System;
 using System.Drawing;
 using System.IO;
@@ -16,14 +17,15 @@ internal sealed partial class ServerWindow
     {
         if (!RequireStopped()) return;
         string repository, branch, token;
-        using (var dialog = new Form { Text = "GitHub’dan siteyi çek", ClientSize = new Size(510, 248),
+        bool changes;
+        using (var dialog = new Form { Text = "GitHub’dan siteyi çek", ClientSize = new Size(510, 280),
             StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false, MinimizeBox = false })
         {
             var source = new TextBox { Left = 18, Top = 43, Width = 470, AccessibleName = "GitHub deposu" };
             var reference = new TextBox { Left = 18, Top = 99, Width = 470, AccessibleName = "Dal veya etiket" };
             var secret = new TextBox { Left = 18, Top = 155, Width = 470, AccessibleName = "GitHub token", UseSystemPasswordChar = true };
-            var pull = new Button { Left = 368, Top = 198, Width = 120, Height = 32,
+            var pull = new Button { Left = 368, Top = 231, Width = 120, Height = 32,
                 Text = "Siteyi çek", DialogResult = DialogResult.OK };
             using (var key = Registry.CurrentUser.OpenSubKey(RegistryPath))
             {
@@ -33,16 +35,20 @@ internal sealed partial class ServerWindow
                     reference.Text = key.GetValue("GitHubRef", "") as string ?? "";
                 }
             }
+            var method = new ComboBox { Left = 18, Top = 196, Width = 300, DropDownStyle = ComboBoxStyle.DropDownList };
+            method.Items.AddRange(new object[] { "Tüm siteyi çek", "Son değişiklikleri çek" });
+            method.SelectedIndex = 0;
             dialog.Controls.AddRange(new Control[] {
                 MakeLabel("GitHub deposu (kullanıcı/depo)",18,18,465,22,10,Ink,true), source,
                 MakeLabel("Dal veya etiket (boşsa varsayılan dal)",18,74,465,22,10,Ink,true), reference,
                 MakeLabel("Özel depo için okuma tokeni (kaydedilmez)",18,130,465,22,10,Ink,true), secret,
-                MakeLabel("Mevcut yerel kayıtlar korunur.",18,203,330,22,10,Muted,false), pull
+                MakeLabel("Mevcut yerel kayıtlar korunur.",18,236,330,22,10,Muted,false), method, pull
             });
             dialog.AcceptButton = pull;
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
             try { repository = GitHubSite.Repository(source.Text); }
             catch (ArgumentException error) { ShowError(error.Message); return; }
+            changes = method.SelectedIndex == 1;
             branch = reference.Text.Trim();
             token = secret.Text.Trim();
             if (token.Length != 0 && !Regex.IsMatch(token, @"\A[A-Za-z0-9_]+\z"))
@@ -60,17 +66,39 @@ internal sealed partial class ServerWindow
         status.Text = "Site GitHub’dan çekiliyor…";
         try
         {
-            await GitHubSite.Download(repository, branch, token, archive);
-            await Task.Run(() => SiteArchive.Import(archive, ManagedSite, previous));
+            string last = "";
+            using (var key = Registry.CurrentUser.OpenSubKey(RegistryPath))
+            {
+                if (key != null && Equals(key.GetValue("GitHubRepository"), repository) &&
+                    Equals(key.GetValue("GitHubRef"), branch))
+                    last = key.GetValue("GitHubSiteCommit", "") as string ?? "";
+            }
+            if (changes && (last.Length == 0 || !Directory.Exists(ManagedSite) ||
+                !string.Equals(previous, ManagedSite, StringComparison.OrdinalIgnoreCase)))
+                throw new IOException("Bu depo ve dal için önce tüm siteyi çekin.");
+            var input = new Dictionary<string, object> {
+                { "mode", changes ? "github-changes" : "github-head" }, { "repository", repository },
+                { "ref", branch }, { "token", token }, { "previous", last }, { "target", ManagedSite },
+                { "work", Path.Combine(Path.GetTempPath(), "rust-github-work") }
+            };
+            var reply = await Task.Run(() => FtpSiteWindow.ExecuteTransfer(Package, input,
+                message => BeginInvoke((Action)(() => status.Text = message))));
+            string revision = (string)reply["sha"];
+            if (!changes)
+            {
+                await GitHubSite.Download(repository, revision, token, archive);
+                await Task.Run(() => SiteArchive.Import(archive, ManagedSite, previous));
+            }
             site.Text = ManagedSite;
             SaveSettings();
             using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))
             {
                 key.SetValue("GitHubRepository", repository);
                 key.SetValue("GitHubRef", branch);
+                key.SetValue("GitHubSiteCommit", revision);
             }
             Record("GitHub sitesi güncellendi: " + repository);
-            MessageBox.Show(this, "Site güncellendi. Sunucuyu başlatabilirsiniz.", "GitHub");
+            MessageBox.Show(this, changes ? "Uygulanan dosya değişikliği: " + reply["changed"] : "Site güncellendi. Sunucuyu başlatabilirsiniz.", "GitHub");
         }
         catch (Exception error)
         {

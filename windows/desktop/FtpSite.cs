@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -38,6 +39,7 @@ internal sealed class FtpSiteWindow : Form
     private readonly string package;
     private readonly string workspace = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Rust Web Server", "ftp-work");
+    private string ProfilePath { get { return Path.Combine(Path.GetDirectoryName(workspace), "ftp-profile.bin"); } }
     private readonly TextBox host = new TextBox { Text = "ftpupload.net" };
     private readonly NumericUpDown port = new NumericUpDown { Minimum = 1, Maximum = 65535, Value = 21 };
     private readonly TextBox user = new TextBox();
@@ -47,6 +49,7 @@ internal sealed class FtpSiteWindow : Form
     private readonly CheckedListBox items = new CheckedListBox { CheckOnClick = true };
     private readonly Label result = new Label { Text = "FTP hesabınıza bağlanın." };
     private readonly List<Entry> entries = new List<Entry>();
+    private readonly ProgressBar activityBar = new ProgressBar { Style = ProgressBarStyle.Marquee, Visible = false };
     private bool busy;
     private bool listed;
     private string displayedPath;
@@ -68,9 +71,9 @@ internal sealed class FtpSiteWindow : Form
         SitePath = destination;
         Text = "FTP’den site al";
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(705, 525);
+        ClientSize = new Size(705, 550);
         Font = new Font("Segoe UI", 10);
-        MinimumSize = new Size(720, 565);
+        MinimumSize = new Size(720, 590);
         AddField("Sunucu", host, 18, 18, 275);
         AddField("Port", port, 310, 18, 94);
         tls.SetBounds(425, 42, 210, 29);
@@ -96,9 +99,40 @@ internal sealed class FtpSiteWindow : Form
             for (int i = 0; i < entries.Count; i++) items.SetItemChecked(i, entries[i].kind != "unsupported");
             return Task.FromResult(0);
         });
-        result.SetBounds(18, 489, 660, 24);
+        ButtonAt("Bilgileri kaydet", 537, 452, 147, () => {
+            try {
+                Directory.CreateDirectory(Path.GetDirectoryName(ProfilePath));
+                var payload = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(Request("list", path.Text.Trim())));
+                var encrypted = ProtectedData.Protect(payload, null, DataProtectionScope.CurrentUser);
+                var temp = ProfilePath + "." + Guid.NewGuid().ToString("N");
+                try {
+                    File.WriteAllBytes(temp, encrypted);
+                    if (File.Exists(ProfilePath)) File.Replace(temp, ProfilePath, null);
+                    else File.Move(temp, ProfilePath);
+                } finally { if (File.Exists(temp)) File.Delete(temp); }
+                result.Text = "FTP bilgileri kaydedildi.";
+            } catch (Exception) { result.Text = "FTP bilgileri kaydedilemedi."; }
+            return Task.FromResult(0);
+        });
+        result.AutoEllipsis = true;
+        result.SetBounds(18, 514, 660, 24);
+        activityBar.SetBounds(18, 541, 660, 5);
+        activityBar.Anchor = AnchorStyles.Left | AnchorStyles.Bottom | AnchorStyles.Right;
         result.Anchor = AnchorStyles.Left | AnchorStyles.Bottom | AnchorStyles.Right;
-        Controls.AddRange(new Control[] { tls, items, result });
+        Controls.AddRange(new Control[] { tls, items, result, activityBar });
+        try {
+            if (File.Exists(ProfilePath)) {
+                var payload = ProtectedData.Unprotect(File.ReadAllBytes(ProfilePath), null, DataProtectionScope.CurrentUser);
+                var profile = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(payload));
+                host.Text = (string)profile["host"];
+                port.Value = (int)profile["port"];
+                user.Text = (string)profile["user"];
+                password.Text = (string)profile["password"];
+                path.Text = (string)profile["folder"];
+                tls.Checked = (bool)profile["tls"];
+                result.Text = "Kayıtlı FTP bilgileri yüklendi.";
+            }
+        } catch (Exception) { result.Text = "Kayıtlı FTP bilgileri okunamadı."; }
         FormClosing += delegate(object sender, FormClosingEventArgs args) { args.Cancel = busy; };
     }
 
@@ -195,7 +229,7 @@ internal sealed class FtpSiteWindow : Form
     private async Task Work(Dictionary<string, object> input, Action<Dictionary<string, object>> done)
     {
         busy = true;
-        UseWaitCursor = true;
+        activityBar.Visible = true;
         result.Text = "FTP işlemi sürüyor…";
         foreach (Control control in Controls) if (control != result) control.Enabled = false;
         try
@@ -214,12 +248,19 @@ internal sealed class FtpSiteWindow : Form
         finally
         {
             foreach (Control control in Controls) control.Enabled = true;
-            UseWaitCursor = false;
+            activityBar.Visible = false;
             busy = false;
         }
     }
 
     private Dictionary<string, object> Execute(Dictionary<string, object> input)
+    {
+        return ExecuteTransfer(package, input, status => {
+            if (IsHandleCreated) BeginInvoke((Action)(() => result.Text = status));
+        });
+    }
+
+    internal static Dictionary<string, object> ExecuteTransfer(string package, Dictionary<string, object> input, Action<string> progress)
     {
         var php = Path.Combine(package, "php", "php.exe");
         var config = Path.Combine(package, "php", "rust-web-server.ini");
@@ -240,10 +281,10 @@ internal sealed class FtpSiteWindow : Form
             {
                 if (!line.StartsWith("{", StringComparison.Ordinal)) continue;
                 var message = serializer.Deserialize<Dictionary<string, object>>(line);
-                if (message.ContainsKey("progress"))
+                if (message.ContainsKey("status"))
                 {
-                    string status = "Dosyalar: " + message["progress"] + " / " + message["total"];
-                    if (IsHandleCreated) BeginInvoke((Action)(() => result.Text = status));
+                    string status = (string)message["status"];
+                    progress(status);
                 }
                 else reply = message;
             }

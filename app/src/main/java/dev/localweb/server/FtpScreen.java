@@ -27,19 +27,38 @@ final class FtpScreen {
     static File archive(Context context) { return new File(context.getFilesDir(), "ftp-ready.zip"); }
 
     void open() {
+        JSONObject remembered = new JSONObject();
+        try { remembered = FtpProfile.read(activity); }
+        catch (Exception error) { note("Kayıtlı FTP bilgileri okunamadı."); }
         LinearLayout form = new LinearLayout(activity);
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(24, 8, 24, 8);
-        EditText host = input(form, "FTP sunucusu", "ftpupload.net", false);
-        EditText port = input(form, "Port", "21", false);
+        EditText host = input(form, "FTP sunucusu", remembered.optString("host", "ftpupload.net"), false);
+        EditText port = input(form, "Port", remembered.optString("port", "21"), false);
         port.setInputType(InputType.TYPE_CLASS_NUMBER);
-        EditText user = input(form, "FTP kullanıcı adı", "", false);
-        EditText pass = input(form, "FTP parolası", "", true);
-        EditText path = input(form, "Başlangıç klasörü", "/", false);
+        EditText user = input(form, "FTP kullanıcı adı", remembered.optString("user"), false);
+        EditText pass = input(form, "FTP parolası", remembered.optString("password"), true);
+        EditText path = input(form, "Başlangıç klasörü", remembered.optString("folder", "/"), false);
         CheckBox tls = new CheckBox(activity);
         tls.setText("Açık TLS (FTPS, önerilen)");
-        tls.setChecked(true);
+        tls.setChecked(remembered.optBoolean("tls", true));
         form.addView(tls);
+        Button save = new Button(activity);
+        save.setText("FTP bilgilerini kaydet");
+        save.setOnClickListener(view -> {
+            try {
+                int number = Integer.parseInt(port.getText().toString().trim());
+                if (number < 1 || number > 65535 || host.getText().toString().trim().isEmpty())
+                    throw new IllegalArgumentException();
+                JSONObject profile = new JSONObject().put("host", host.getText().toString().trim())
+                        .put("port", number).put("user", user.getText().toString().trim())
+                        .put("password", pass.getText().toString()).put("folder", path.getText().toString().trim())
+                        .put("tls", tls.isChecked());
+                FtpProfile.save(activity, profile);
+                note("FTP bilgileri kaydedildi.");
+            } catch (Exception error) { note("FTP bilgileri kaydedilemedi."); }
+        });
+        form.addView(save);
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(form);
         AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("FTP’den site al")
@@ -195,7 +214,7 @@ final class FtpScreen {
         WORK.execute(() -> {
             JSONObject result = null;
             String failure = null;
-            try { result = execute(data, progress); }
+            try { result = execute(data, value -> activity.runOnUiThread(() -> progress.setText(value))); }
             catch (Exception error) { failure = error.getMessage(); }
             finally { activity.endFtpOperation(); }
             JSONObject reply = result;
@@ -209,7 +228,7 @@ final class FtpScreen {
         });
     }
 
-    private JSONObject execute(JSONObject data, TextView progress) throws Exception {
+    JSONObject execute(JSONObject data, java.util.function.Consumer<String> progress) throws Exception {
         RuntimeFiles.prepare(activity);
         File files = activity.getFilesDir();
         File script = new File(files, "ftp-transfer.php");
@@ -238,9 +257,9 @@ final class FtpScreen {
                 for (String line; (line = reader.readLine()) != null; ) {
                     if (!line.startsWith("{")) continue;
                     JSONObject event = new JSONObject(line);
-                    if (event.has("progress")) {
-                        String value = "Dosyalar: " + event.optInt("progress") + " / " + event.optInt("total");
-                        activity.runOnUiThread(() -> progress.setText(value));
+                    if (event.has("status")) {
+                        String value = event.optString("status");
+                        progress.accept(value);
                     } else reply = event;
                 }
             }

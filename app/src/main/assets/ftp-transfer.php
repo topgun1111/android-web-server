@@ -6,6 +6,7 @@ function emit(array $message): void {
     echo json_encode($message, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE), PHP_EOL;
     flush();
 }
+function stage(string $status): void { emit(['status' => $status]); }
 function fail(string $message): never { throw new RuntimeException($message); }
 function directories(string $path): void {
     if (!is_dir($path) && !mkdir($path, 0700, true) && !is_dir($path)) fail('Yerel klasör oluşturulamadı.');
@@ -101,7 +102,19 @@ final class FtpReader {
         $out = fopen($partial, $offset ? 'ab' : 'wb');
         if ($out === false) fail('Yerel geçici dosya açılamadı.');
         try {
-            $this->request($remote, [CURLOPT_FILE => $out, CURLOPT_RESUME_FROM => $offset, CURLOPT_TRANSFERTEXT => false]);
+            $last = 0;
+            $progress = static function ($curl, $total, $received) use (&$last, $offset, $remote): int {
+                $now = microtime(true);
+                if ($received > 0 && $now - $last >= 0.5) {
+                    $last = $now;
+                    $size = number_format(($received + $offset) / 1048576, 1);
+                    $expected = $total > 0 ? ' / ' . number_format(($total + $offset) / 1048576, 1) : '';
+                    stage("İndiriliyor: $remote • $size$expected MB");
+                }
+                return 0;
+            };
+            $this->request($remote, [CURLOPT_FILE => $out, CURLOPT_RESUME_FROM => $offset,
+                CURLOPT_TRANSFERTEXT => false, CURLOPT_NOPROGRESS => false, CURLOPT_PROGRESSFUNCTION => $progress]);
         } finally { fclose($out); }
     }
 }
@@ -120,6 +133,7 @@ function inventory(FtpReader $ftp, array $selection, string $folder, bool $strip
             $entries[] = $entry + ['remote' => $remote, 'local' => $local];
         }
         if ($entry['kind'] === 'dir') {
+            stage('Klasör taranıyor: ' . $remote);
             foreach ($ftp->list($remote) as $item) {
                 $name = segment($item['name']);
                 $walk($item, child($remote, $name), ltrim($local . '/' . $name, '/'), $depth + 1);
@@ -148,7 +162,7 @@ function download(FtpReader $ftp, array $entries, string $spool): array {
         $entry['source'] = $done;
         clearstatcache(true, $done);
         if ($reusable && is_file($done) && filesize($done) === $entry['size']) continue;
-        emit(['progress' => $index + 1, 'total' => count($entries)]);
+        stage('İndiriliyor: ' . $entry['remote'] . ' • ' . ($index + 1) . ' / ' . count($entries));
         $last = null;
         for ($attempt = 0; $attempt < 3; $attempt++) {
             clearstatcache(true, $part);
@@ -164,7 +178,10 @@ function download(FtpReader $ftp, array $entries, string $spool): array {
             } catch (RuntimeException $error) {
                 $last = $error;
                 if ($offset && in_array($error->getCode(), [33, 36], true)) @unlink($part);
-                if ($attempt < 2) usleep(500000 * ($attempt + 1));
+                if ($attempt < 2) {
+                    stage('Yeniden deneniyor: ' . $entry['remote'] . ' • ' . ($attempt + 2) . ' / 3');
+                    usleep(500000 * ($attempt + 1));
+                }
             }
         }
         if ($last !== null) throw $last;
@@ -212,7 +229,7 @@ function copyTree(string $source, string $target): void {
         elseif (!$entry->isFile() || !copy($entry->getPathname(), $out)) fail('Yerel site kopyalanamadı.');
     }
 }
-function mergeSite(array $entries, string $site): void {
+function mergeSite(array $entries, string $site, array $removed = []): void {
     $stage = $site . '.ftp-stage';
     $backup = $site . '.ftp-recovery';
     if (!is_dir($site) && is_dir($backup) && !rename($backup, $site)) fail('Önceki yerel site kurtarılamadı.');
@@ -220,6 +237,10 @@ function mergeSite(array $entries, string $site): void {
     directories($stage);
     try {
         if (is_dir($site)) copyTree($site, $stage);
+        foreach ($removed as $relative) {
+            $file = $stage . '/' . $relative;
+            if (is_file($file) && !unlink($file)) fail('Eski site dosyası kaldırılamadı.');
+        }
         foreach ($entries as $entry) {
             $target = $stage . '/' . $entry['local'];
             if ($entry['kind'] === 'dir') directories($target);
@@ -239,11 +260,116 @@ function mergeSite(array $entries, string $site): void {
     } finally { removeStaging($stage); }
 }
 
+function githubRequest(string $url, string $token, string $accept, ?string $destination = null): string {
+    $curl = curl_init('https://api.github.com/' . $url);
+    $headers = ['Accept: ' . $accept];
+    if ($token !== '') $headers[] = 'Authorization: Bearer ' . $token;
+    $options = [CURLOPT_USERAGENT => 'Rust-Web-Server', CURLOPT_HTTPHEADER => $headers,
+        CURLOPT_FOLLOWLOCATION => false, CURLOPT_CONNECTTIMEOUT => 15, CURLOPT_TIMEOUT => 120,
+        CURLOPT_RETURNTRANSFER => true];
+    if (is_file(__DIR__ . '/ftp-ca.pem')) $options[CURLOPT_CAINFO] = __DIR__ . '/ftp-ca.pem';
+    $output = null;
+    if ($destination !== null) {
+        $output = fopen($destination, 'wb');
+        if ($output === false) fail('Geçici GitHub dosyası oluşturulamadı.');
+        $options[CURLOPT_RETURNTRANSFER] = false;
+        $options[CURLOPT_FILE] = $output;
+    }
+    try {
+        curl_setopt_array($curl, $options);
+        $result = curl_exec($curl);
+        $status = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+        if ($result === false || $status !== 200) fail("GitHub isteği başarısız (HTTP $status). Depoyu, dalı ve erişim iznini kontrol edin.");
+        return is_string($result) ? $result : '';
+    } finally {
+        if (is_resource($output)) fclose($output);
+    }
+}
+
+function gitSha(string $value): string {
+    if (!preg_match('/^[0-9a-f]{40}$/D', $value)) fail('GitHub sürümü doğrulanamadı.');
+    return $value;
+}
+
+function githubTree(string $api, string $token, string $sha): array {
+    $commit = json_decode(githubRequest($api . '/git/commits/' . gitSha($sha), $token, 'application/vnd.github+json'), true, 32, JSON_THROW_ON_ERROR);
+    $tree = json_decode(githubRequest($api . '/git/trees/' . gitSha($commit['tree']['sha']) . '?recursive=1', $token, 'application/vnd.github+json'), true, 32, JSON_THROW_ON_ERROR);
+    if (!isset($tree['tree']) || !empty($tree['truncated'])) fail('GitHub dosya listesi eksik. Tüm siteyi çekin.');
+    $files = [];
+    foreach ($tree['tree'] as $item) {
+        if ($item['type'] === 'tree') continue;
+        $path = $item['path'];
+        if (preg_match('~^(data|disiplin/data|chat/msgs\.json)(/|$)~iD', $path)) continue;
+        if ($item['type'] !== 'blob' || !in_array($item['mode'], ['100644', '100755'], true))
+            fail('GitHub deposunda desteklenmeyen dosya türü var.');
+        $path = implode('/', array_map('segment', explode('/', $path)));
+        $id = function_exists('mb_strtolower') ? mb_strtolower($path, 'UTF-8') : strtolower($path);
+        if (isset($files[$id])) fail('GitHub dosya adları bu cihazda çakışıyor.');
+        $files[$id] = ['path' => $path, 'sha' => gitSha($item['sha']), 'size' => (int)$item['size']];
+    }
+    return $files;
+}
+
+function githubSite(array $settings): array {
+    $repo = $settings['repository'];
+    $token = $settings['token'];
+    if (!preg_match('~^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$~D', $repo)
+        || !preg_match('/^[A-Za-z0-9_]*$/D', $token)) fail('GitHub ayarları geçersiz.');
+    $api = 'repos/' . $repo;
+    $ref = $settings['ref'];
+    if ($ref === '') {
+        $meta = json_decode(githubRequest($api, $token, 'application/vnd.github+json'), true, 32, JSON_THROW_ON_ERROR);
+        $ref = $meta['default_branch'];
+    }
+    $head = json_decode(githubRequest($api . '/commits/' . rawurlencode($ref), $token, 'application/vnd.github+json'), true, 32, JSON_THROW_ON_ERROR);
+    $sha = gitSha($head['sha']);
+    if ($settings['mode'] === 'github-head') return ['sha' => $sha];
+    $previous = gitSha($settings['previous']);
+    if ($sha === $previous) return ['sha' => $sha, 'changed' => 0];
+    $site = $settings['target'];
+    if (!is_dir($site)) fail('Yerel site bulunamadı. Önce tüm siteyi çekin.');
+    $old = githubTree($api, $token, $previous);
+    $new = githubTree($api, $token, $sha);
+    $removed = [];
+    foreach ($old as $id => $entry) {
+        if (isset($new[$id]) && $new[$id]['path'] === $entry['path']) continue;
+        $file = $site . '/' . $entry['path'];
+        if (!is_file($file) || is_link($file)) continue;
+        $size = filesize($file);
+        $hash = hash_init('sha1');
+        hash_update($hash, "blob $size\0");
+        if (hash_update_file($hash, $file) && hash_final($hash) === $entry['sha']) $removed[] = $entry['path'];
+    }
+    $work = $settings['work'] . '/github-' . bin2hex(random_bytes(12));
+    directories($work);
+    try {
+        $entries = [];
+        foreach ($new as $id => $entry) {
+            if (isset($old[$id]) && $old[$id] === $entry) continue;
+            $source = $work . '/' . count($entries);
+            stage('GitHub dosyası indiriliyor: ' . $entry['path']);
+            githubRequest($api . '/git/blobs/' . $entry['sha'], $token, 'application/vnd.github.raw+json', $source);
+            $hash = hash_init('sha1');
+            hash_update($hash, "blob " . $entry['size'] . "\0");
+            if (filesize($source) !== $entry['size'] || !hash_update_file($hash, $source) || hash_final($hash) !== $entry['sha'])
+                fail('GitHub dosyası doğrulanamadı.');
+            $entries[] = ['local' => $entry['path'], 'kind' => 'file', 'source' => $source];
+        }
+        if ($entries || $removed) mergeSite($entries, $site, $removed);
+        return ['sha' => $sha, 'changed' => count($entries) + count($removed)];
+    } finally { removeStaging($work); }
+}
+
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 ini_set('display_errors', '0');
 error_reporting(0);
 try {
     $settings = json_decode((string)fgets(STDIN), true, 32, JSON_THROW_ON_ERROR);
+    if (in_array($settings['mode'], ['github-head', 'github-changes'], true)) {
+        emit(githubSite($settings));
+        exit;
+    }
+    stage('FTP sunucusuna bağlanılıyor…');
     $ftp = new FtpReader($settings);
     $folder = remotePath($settings['folder']);
     if ($settings['mode'] === 'list') {
@@ -264,6 +390,7 @@ try {
     if (array_map(static function ($item) { unset($item['source']); return $item; }, $entries)
         !== inventory($ftp, $settings['selected'], $folder, $mode === 'copy'))
         fail('FTP dosyaları aktarım sırasında değişti. Aynı seçimi yeniden deneyin.');
+    stage($mode === 'zip' ? 'ZIP hazırlanıyor ve doğrulanıyor…' : 'Yerel site hazırlanıyor ve kopyalanıyor…');
     if ($mode === 'zip') makeZip($entries, $settings['target']);
     else mergeSite($entries, $settings['target']);
     try { removeStaging($spool); } catch (Throwable) {}

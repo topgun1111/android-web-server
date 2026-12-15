@@ -239,6 +239,10 @@ public final class MainActivity extends Activity {
         secret.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         secret.setHint("Özel depo için okuma tokeni (kaydedilmez)");
         form.addView(secret);
+        Spinner mode = new Spinner(this);
+        mode.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"Tüm siteyi çek", "Son değişiklikleri çek"}));
+        form.addView(mode);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("GitHub’dan siteyi çek").setView(form)
                 .setPositiveButton("Siteyi çek", null).setNegativeButton("İptal", null).create();
         dialog.show();
@@ -253,15 +257,31 @@ public final class MainActivity extends Activity {
                 secret.setError("Geçerli bir GitHub tokeni girin.");
                 return;
             }
+            boolean changes = mode.getSelectedItemPosition() == 1;
+            String previous = repository.equals(saved.getString("repository", "")) &&
+                    ref.equals(saved.getString("ref", "")) ? saved.getString("commit", "") : "";
+            if (changes && (previous.isEmpty() || !RuntimeFiles.site(this).isDirectory())) {
+                source.setError("Bu depo ve dal için önce tüm siteyi çekin.");
+                return;
+            }
             secret.setText("");
             dialog.dismiss();
             runTask("Site GitHub’dan çekiliyor…", () -> {
                 File archive = File.createTempFile("github-site-", ".zip", getCacheDir());
                 try {
-                    GitHubSite.download(repository, ref, token, archive);
-                    SiteImport.replace(this, Uri.fromFile(archive), true);
-                    saved.edit().putString("repository", repository).putString("ref", ref).apply();
-                    String message = "Site GitHub’dan indirildi ve aktarıldı. Sunucuyu başlatabilirsiniz.";
+                    org.json.JSONObject input = new org.json.JSONObject()
+                            .put("mode", changes ? "github-changes" : "github-head").put("repository", repository)
+                            .put("ref", ref).put("token", token).put("previous", previous)
+                            .put("target", "/aws/site").put("work", "/aws/github-work");
+                    org.json.JSONObject reply = new FtpScreen(this).execute(input, value -> WebService.status = value);
+                    String revision = reply.getString("sha");
+                    if (!changes) {
+                        GitHubSite.download(repository, revision, token, archive);
+                        SiteImport.replace(this, Uri.fromFile(archive), true);
+                    }
+                    saved.edit().putString("repository", repository).putString("ref", ref).putString("commit", revision).apply();
+                    String message = changes ? "Uygulanan dosya değişikliği: " + reply.getInt("changed")
+                            : "Site GitHub’dan indirildi ve aktarıldı. Sunucuyu başlatabilirsiniz.";
                     WebService.status = message;
                     runOnUiThread(() -> {
                         if (isFinishing() || isDestroyed()) return;
