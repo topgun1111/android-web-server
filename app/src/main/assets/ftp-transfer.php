@@ -370,9 +370,11 @@ function copyTree(string $source, string $target): void {
         elseif (!$entry->isFile() || !copy($entry->getPathname(), $out)) fail('Yerel site kopyalanamadı.');
     }
 }
-function mergeSite(array $entries, string $site, array $removed = [], bool $showPaths = false): void {
-    $stage = $site . '.ftp-stage';
-    $backup = $site . '.ftp-recovery';
+function mergeSite(array $entries, string $site, array $removed = [], bool $showPaths = false, bool $external = false): void {
+    $suffix = $external ? '.aws-' . bin2hex(random_bytes(16)) : '';
+    $stage = $site . '.ftp-stage' . $suffix;
+    $backup = $site . '.ftp-recovery' . $suffix;
+    if ($external && (file_exists($stage) || is_link($stage) || file_exists($backup) || is_link($backup))) fail('Geçici klasör çakışması.');
     if (!is_dir($site) && is_dir($backup) && !rename($backup, $site)) fail('Önceki yerel site kurtarılamadı.');
     removeStaging($stage);
     directories($stage);
@@ -396,7 +398,7 @@ function mergeSite(array $entries, string $site, array $removed = [], bool $show
         removeStaging($backup);
         if (is_dir($site) && !rename($site, $backup)) fail('Mevcut site yedeklenemedi.');
         if (!rename($stage, $site)) {
-            if (is_dir($backup)) @rename($backup, $site);
+            if (is_dir($backup) && !@rename($backup, $site)) fail('Yeni site etkinleştirilemedi. Önceki site: ' . basename($backup));
             fail('Yeni site etkinleştirilemedi.');
         }
         // A failed cleanup cannot make an already completed swap fail.
@@ -578,7 +580,7 @@ function githubSite(array $settings): array {
         }
         if ($entries || $removed) {
             stage('İndirme tamamlandı. Yerel site kopyası hazırlanıyor…');
-            mergeSite($entries, $site, $removed);
+            mergeSite($entries, $site, $removed, false, !empty($settings['external']));
             stage('Yerel site güncellendi.');
         }
         return ['sha' => $sha, 'changed' => count($entries) + count($removed)]
@@ -626,7 +628,7 @@ try {
     if ($mode === 'copy') {
         $site = $settings['target'];
         $backup = $site . '.ftp-recovery';
-        if (!is_dir($site) && is_dir($backup)) {
+        if (empty($settings['external']) && !is_dir($site) && is_dir($backup)) {
             if (!empty($settings['scan'])) fail('Önceki kopya kurtarılmayı bekliyor. Tam kopya işlemini çalıştırın.');
             if (!rename($backup, $site)) fail('Önceki yerel site kurtarılamadı.');
         }
@@ -693,7 +695,7 @@ try {
             emit(['conflicts' => $count, 'identical' => $identical]);
             exit;
         }
-        if ($entries) mergeSite($entries, $site, [], true);
+        if ($entries) mergeSite($entries, $site, [], true, !empty($settings['external']));
         if ($downloaded) rememberFtpCopy($manifest, $baseline, $downloaded, $site);
     }
     try { removeStaging($spool); } catch (Throwable) {}

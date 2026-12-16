@@ -133,6 +133,28 @@ start_site()
 if legacy_apk:
     print("Legacy and Rust APKs are installed side by side and serve separate site data")
 
+# Verify a shared-storage site is served in place, including PHP writes.
+stop_site()
+adb("shell", "am", "force-stop", PACKAGE)
+adb("shell", "appops", "set", PACKAGE, "MANAGE_EXTERNAL_STORAGE", "allow")
+external = "/storage/emulated/0/Documents/aws-smoke-site"
+adb("shell", "mkdir", "-p", external)
+subprocess.run(["adb", "shell", "-T", f"tee {external}/index.php >/dev/null"],
+               input="<?php file_put_contents(__DIR__ . '/write.txt', 'direct'); echo 'external-OK';", text=True, check=True)
+adb("shell", "run-as", PACKAGE, "mkdir", "-p", "shared_prefs")
+subprocess.run(["adb", "shell", "-T", f"run-as {PACKAGE} tee shared_prefs/site-location.xml >/dev/null"],
+               input=f'<?xml version="1.0" encoding="utf-8"?><map><string name="external">{external}</string></map>',
+               text=True, check=True)
+open_app(PACKAGE)
+start_site(b"external-OK")
+assert adb("shell", "cat", external + "/write.txt").strip() == "direct"
+stop_site()
+tap("Site")
+tap("Site klasörünü seç")
+assert any(n.get("text", "").casefold() == "yerel depolama" for n in screen().iter("node"))
+tap("Varsayılan site klasörü")
+tap("Sunucu")
+start_site()
 # A preserved runtime can contain the router from an earlier APK.
 stop_site()
 subprocess.run(["adb", "shell", "-T",

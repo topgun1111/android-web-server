@@ -14,12 +14,65 @@ final class RuntimeFiles {
         return name.matches("[\\p{L}\\p{N}][\\p{L}\\p{N} _-]{0,59}") ? name : "";
     }
 
+    static String externalPath(Context context) {
+        return context.getSharedPreferences("site-location", Context.MODE_PRIVATE).getString("external", "");
+    }
+
     static String siteRelative(Context context) {
+        String external = externalPath(context);
+        if (!external.isEmpty()) return external;
         String name = siteName(context);
         return name.isEmpty() ? "site" : "site-folders/" + name + "/site";
     }
 
-    static File site(Context context) { return new File(context.getFilesDir(), siteRelative(context)); }
+    static File site(Context context) {
+        String external = externalPath(context);
+        return external.isEmpty() ? new File(context.getFilesDir(), siteRelative(context)) : new File(external);
+    }
+
+    static boolean externalAccess() {
+        return Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager();
+    }
+
+    static File validateExternal(Context context, File folder) throws IOException {
+        if (!externalAccess()) throw new IOException("Yerel klasör için tüm dosyalara erişim izni gerekli.");
+        File canonical = folder.getCanonicalFile();
+        if (!canonical.equals(folder.getAbsoluteFile()) || canonical.getPath().matches("(?s).*[:\\r\\n].*"))
+            throw new IOException("Yerel klasör yolu desteklenmiyor.");
+        android.os.storage.StorageManager manager = context.getSystemService(android.os.storage.StorageManager.class);
+        boolean allowed = false;
+        for (android.os.storage.StorageVolume volume : manager.getStorageVolumes()) {
+            File directory = volume.getDirectory();
+            if (directory == null) continue;
+            File root = directory.getCanonicalFile();
+            if (!canonical.getPath().startsWith(root.getPath() + File.separator)) continue;
+            String relative = canonical.getPath().substring(root.getPath().length() + 1);
+            String first = relative.split("/", 2)[0];
+            if (first.equalsIgnoreCase("Android") ||
+                    (!relative.contains("/") && java.util.Arrays.asList("download", "downloads", "documents", "dcim",
+                            "pictures", "movies", "music", "alarms", "notifications", "ringtones", "podcasts", "recordings")
+                            .contains(first.toLowerCase(java.util.Locale.ROOT))))
+                throw new IOException("Siteye ayrılmış bir alt klasör seçin.");
+            allowed = true;
+            break;
+        }
+        if (!allowed || !canonical.isDirectory() || !canonical.canRead() || !canonical.canWrite())
+            throw new IOException("Yerel site klasörü okunamıyor veya yazılamıyor.");
+        return canonical;
+    }
+
+    static void requireExternal(Context context) throws IOException {
+        if (!externalPath(context).isEmpty()) validateExternal(context, site(context));
+    }
+
+    static String externalMount(Context context) {
+        return "/external-" + java.util.UUID.nameUUIDFromBytes(externalPath(context).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    static String transferTarget(Context context) {
+        return externalPath(context).isEmpty() ? "/aws/" + siteRelative(context)
+                : externalMount(context) + "/" + site(context).getName();
+    }
     static File runtime(Context context) { return new File(context.getFilesDir(), "runtime-1"); }
 
     static long copy(InputStream in, OutputStream out) throws IOException {

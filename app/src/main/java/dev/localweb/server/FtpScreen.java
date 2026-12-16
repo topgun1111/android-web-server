@@ -228,7 +228,7 @@ final class FtpScreen {
             JSONObject data = new JSONObject(settings.toString()).put("mode", mode).put("folder", folder)
                     .put("selected", selection).put("scan", changes).put("changes", changes)
                     .put("sync", sync).put("conflict", sync ? "replace" : "").put("work", "/aws/ftp-work")
-                    .put("target", mode.equals("zip") ? "/aws/ftp-ready.zip" : "/aws/" + RuntimeFiles.siteRelative(activity));
+                    .put("target", mode.equals("zip") ? "/aws/ftp-ready.zip" : RuntimeFiles.transferTarget(activity));
             runTransfer(data);
         } catch (JSONException error) { alert("FTP isteği oluşturulamadı.", this::pick); }
     }
@@ -338,9 +338,23 @@ final class FtpScreen {
             RuntimeFiles.copy(input, out);
         }
         String libs = activity.getApplicationInfo().nativeLibraryDir;
-        ProcessBuilder pb = new ProcessBuilder(libs + "/libproot.so", "-0", "--kill-on-exit",
-                "-r", RuntimeFiles.runtime(activity).getPath(), "-w", "/", "-b", "/dev", "-b", "/proc",
-                "-b", files.getPath() + ":/aws", "/usr/bin/php84", "/aws/ftp-transfer.php").redirectErrorStream(true);
+        java.util.List<String> command = new java.util.ArrayList<>(java.util.Arrays.asList(
+                libs + "/libproot.so", "-0", "--kill-on-exit", "-r", RuntimeFiles.runtime(activity).getPath(),
+                "-w", "/", "-b", "/dev", "-b", "/proc", "-b", files.getPath() + ":/aws"));
+        String target = data.optString("target");
+        if (!target.isEmpty() && !target.equals("/aws/ftp-ready.zip")) {
+            if (!target.equals(RuntimeFiles.transferTarget(activity)))
+                throw new IOException("Site klasörü değişti. İşlemi yeniden başlatın.");
+            RuntimeFiles.requireExternal(activity);
+            if (!RuntimeFiles.externalPath(activity).isEmpty()) {
+                command.add("-b");
+                command.add(RuntimeFiles.site(activity).getParentFile().getPath() + ":" + RuntimeFiles.externalMount(activity));
+                data.put("external", true);
+            }
+        }
+        command.add("/usr/bin/php84");
+        command.add("/aws/ftp-transfer.php");
+        ProcessBuilder pb = new ProcessBuilder(command).redirectErrorStream(true);
         pb.environment().put("PROOT_LOADER", libs + "/libproot-loader.so");
         pb.environment().put("PROOT_TMP_DIR", activity.getCacheDir().getPath());
         pb.environment().put("PROOT_NO_SECCOMP", "1");

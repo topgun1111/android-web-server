@@ -16,7 +16,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 
 public final class MainActivity extends Activity {
-    private static final int IMPORT = 7, ALLOW_INSTALL = 8, BACKUP = 9, RESTORE = 10, FTP_EXPORT = 11;
+    private static final int IMPORT = 7, ALLOW_INSTALL = 8, BACKUP = 9, RESTORE = 10, FTP_EXPORT = 11, LOCAL_FOLDER = 12, ALL_FILES = 13;
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private static volatile boolean busy;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -113,7 +113,8 @@ public final class MainActivity extends Activity {
             if (busy) return;
             Intent service = new Intent(this, WebService.class);
             if (WebService.active) stopService(service); else {
-                if (!RuntimeFiles.site(this).isDirectory()) { WebService.status = "Önce site ZIP dosyasını aktarın."; return; }
+                try { RuntimeFiles.requireExternal(this); } catch (java.io.IOException e) { WebService.status = e.getMessage(); return; }
+                if (!RuntimeFiles.site(this).isDirectory()) { WebService.status = "Önce site klasörünü seçin veya ZIP dosyasını aktarın."; return; }
                 startForegroundService(service);
             }
         });
@@ -232,12 +233,16 @@ public final class MainActivity extends Activity {
             java.util.Collections.addAll(names, folders);
         }
         String current = RuntimeFiles.siteName(this);
+        String external = RuntimeFiles.externalPath(this);
+        if (!external.isEmpty()) names.add("Yerel: " + external);
+        int externalIndex = external.isEmpty() ? -1 : names.size() - 1;
         new AlertDialog.Builder(this).setTitle("Site klasörü")
-                .setSingleChoiceItems(names.toArray(new String[0]), current.isEmpty() ? 0 : names.indexOf(current),
+                .setSingleChoiceItems(names.toArray(new String[0]), externalIndex >= 0 ? externalIndex : current.isEmpty() ? 0 : names.indexOf(current),
                         (dialog, index) -> {
-                            selectSiteLocation(index == 0 ? "" : names.get(index));
+                            if (index != externalIndex) selectSiteLocation(index == 0 ? "" : names.get(index));
                             dialog.dismiss();
                         })
+                .setNeutralButton("Yerel depolama", (dialog, which) -> requestLocalFolder())
                 .setPositiveButton("Yeni klasör", (dialog, which) -> {
                     EditText field = new EditText(this);
                     field.setSingleLine(true);
@@ -263,9 +268,73 @@ public final class MainActivity extends Activity {
 
     private void selectSiteLocation(String name) {
         if (busy || WebService.active) return;
-        getSharedPreferences("site-location", MODE_PRIVATE).edit().putString("name", name).apply();
+        getSharedPreferences("site-location", MODE_PRIVATE).edit().putString("name", name).remove("external").apply();
         Toast.makeText(this, name.isEmpty() ? "Varsayılan site klasörü seçildi." : "Site klasörü: " + name,
                 Toast.LENGTH_LONG).show();
+    }
+
+    private void requestLocalFolder() {
+        if (busy || WebService.active) return;
+        if (Build.VERSION.SDK_INT < 30) {
+            Toast.makeText(this, "Doğrudan yerel klasör için Android 11 veya üzeri gereklidir.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (RuntimeFiles.externalAccess()) { openLocalFolderPicker(); return; }
+        new AlertDialog.Builder(this).setTitle("Yerel site klasörü")
+                .setMessage("PHP ve dosya eşitleme işlemleri seçilen klasörde doğrudan çalışır. Android’in tüm dosyalara erişim izni gereklidir. Yalnız siteye ayrılmış bir klasör seçin.")
+                .setPositiveButton("İzin ver", (dialog, which) -> {
+                    try {
+                        startActivityForResult(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                Uri.parse("package:" + getPackageName())), ALL_FILES);
+                    } catch (android.content.ActivityNotFoundException error) {
+                        startActivityForResult(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION), ALL_FILES);
+                    }
+                }).setNegativeButton("İptal", null).show();
+    }
+
+    private void openLocalFolderPicker() {
+        if (busy || WebService.active) return;
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), LOCAL_FOLDER);
+        } catch (android.content.ActivityNotFoundException error) {
+            Toast.makeText(this, "Android klasör seçici bulunamadı.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void selectLocalFolder(Uri uri) {
+        if (busy || WebService.active) return;
+        try {
+            if (uri == null || !"com.android.externalstorage.documents".equals(uri.getAuthority()))
+                throw new java.io.IOException("Telefon veya SD kart üzerinde bir klasör seçin.");
+            String id = android.provider.DocumentsContract.getTreeDocumentId(uri);
+            int separator = id.indexOf(':');
+            if (separator <= 0 || separator == id.length() - 1) throw new java.io.IOException("Siteye ayrılmış bir alt klasör seçin.");
+            String volumeId = id.substring(0, separator);
+            String relative = id.substring(separator + 1);
+            android.os.storage.StorageManager manager = getSystemService(android.os.storage.StorageManager.class);
+            File root = null;
+            for (android.os.storage.StorageVolume volume : manager.getStorageVolumes()) {
+                if (("primary".equalsIgnoreCase(volumeId) && volume.isPrimary()) ||
+                        volumeId.equalsIgnoreCase(volume.getUuid())) {
+                    root = volume.getDirectory();
+                    break;
+                }
+            }
+            if (root == null) throw new java.io.IOException("Depolama birimi bulunamadı.");
+            File folder = RuntimeFiles.validateExternal(this, new File(root.getCanonicalFile(), relative));
+            if (!folder.getPath().startsWith(root.getCanonicalPath() + File.separator))
+                throw new java.io.IOException("Klasör yolu geçersiz.");
+            new AlertDialog.Builder(this).setTitle("Bu klasörü site olarak kullan?")
+                    .setMessage(folder.getPath() + "\n\nDosyalar kopyalanmaz. PHP, FTP, GitHub ve geri yükleme işlemleri bu klasörü doğrudan değiştirebilir.")
+                    .setPositiveButton("Kullan", (dialog, which) -> {
+                        if (busy || WebService.active) return;
+                        getSharedPreferences("site-location", MODE_PRIVATE).edit().putString("external", folder.getPath()).apply();
+                        WebService.status = "Yerel site klasörü: " + folder.getPath();
+                        Toast.makeText(this, WebService.status, Toast.LENGTH_LONG).show();
+                    }).setNegativeButton("İptal", null).show();
+        } catch (Exception error) {
+            Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     private void showGitHubPull() {
@@ -344,7 +413,7 @@ public final class MainActivity extends Activity {
             String previous, String directory, boolean changes) throws org.json.JSONException {
         return new org.json.JSONObject().put("mode", changes ? "github-changes" : "github-head")
                 .put("repository", repository).put("ref", ref).put("token", token).put("previous", previous)
-                .put("target", "/aws/" + directory).put("work", "/aws/github-work");
+                .put("target", RuntimeFiles.transferTarget(this)).put("work", "/aws/github-work");
     }
 
     private void applyGitHub(String repository, String ref, String token,
@@ -509,6 +578,15 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == ALL_FILES) {
+            if (RuntimeFiles.externalAccess()) openLocalFolderPicker();
+            else Toast.makeText(this, "Dosya erişim izni verilmedi.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (request == LOCAL_FOLDER) {
+            if (result == RESULT_OK && data != null) selectLocalFolder(data.getData());
+            return;
+        }
         if (request == FTP_EXPORT && result == RESULT_OK && data != null && data.getData() != null) {
             runTask("FTP ZIP yedeği kaydediliyor…", () -> {
                 try (java.io.InputStream input = new java.io.FileInputStream(FtpScreen.archive(this));
@@ -533,6 +611,7 @@ public final class MainActivity extends Activity {
         } else if (request == BACKUP && result == RESULT_OK && data != null && !WebService.active) {
             Uri uri = data.getData();
             runTask("Site yedekleniyor…", () -> {
+                RuntimeFiles.requireExternal(this);
                 try (java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
                     if (out == null) throw new java.io.IOException("ZIP dosyası açılamadı.");
                     SiteBackup.write(RuntimeFiles.site(this), out);

@@ -40,6 +40,7 @@ public final class WebService extends Service {
     private void runServer(int id) {
         try {
             RuntimeFiles.prepare(this);
+            RuntimeFiles.requireExternal(this);
             File site = RuntimeFiles.site(this);
             if (!site.isDirectory()) throw new IOException("Önce site ZIP dosyasını aktarın.");
             port = choosePort();

@@ -10,13 +10,18 @@ import java.util.zip.ZipInputStream;
 
 final class SiteImport {
     static void replace(Context context, Uri uri, boolean preserveRecords) throws Exception {
+        RuntimeFiles.requireExternal(context);
         File site = RuntimeFiles.site(context);
-        File stage = new File(site.getParentFile(), site.getName() + "-stage").getCanonicalFile();
-        File backup = new File(site.getParentFile(), site.getName() + "-backup");
+        boolean external = !RuntimeFiles.externalPath(context).isEmpty();
+        String suffix = external ? ".aws-" + java.util.UUID.randomUUID() : "";
+        File stage = new File(site.getParentFile(), site.getName() + "-stage" + suffix).getCanonicalFile();
+        File backup = new File(site.getParentFile(), site.getName() + "-backup" + suffix);
+        if (external && (stage.exists() || backup.exists())) throw new IOException("Geçici klasör çakışması.");
         if (!site.exists() && backup.exists() && !backup.renameTo(site))
             throw new IOException("Önceki site geri yüklenemedi.");
-        RuntimeFiles.delete(stage);
+        if (!external) RuntimeFiles.delete(stage);
         if (!stage.mkdirs()) throw new IOException("Geçici klasör oluşturulamadı.");
+        try {
         long total = 0;
         int entries = 0;
         try (ZipInputStream zip = new ZipInputStream(context.getContentResolver().openInputStream(uri))) {
@@ -49,14 +54,15 @@ final class SiteImport {
                 if (old.exists()) preserve(old, new File(candidate, path));
             }
         }
-        RuntimeFiles.delete(backup);
+        if (!external) RuntimeFiles.delete(backup);
         if (site.exists() && !site.renameTo(backup)) throw new IOException("Site yedeklenemedi.");
         if (!candidate.renameTo(site)) {
-            if (backup.exists()) backup.renameTo(site);
+            if (backup.exists() && !backup.renameTo(site))
+                throw new IOException("Yeni site etkinleştirilemedi. Önceki site: " + backup.getPath());
             throw new IOException("Yeni site etkinleştirilemedi.");
         }
-        RuntimeFiles.delete(stage);
         RuntimeFiles.delete(backup);
+        } finally { RuntimeFiles.delete(stage); }
     }
 
     private static void preserve(File old, File target) throws IOException {
