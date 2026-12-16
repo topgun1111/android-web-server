@@ -38,7 +38,12 @@ function remotePath(string $path): string {
 }
 function child(string $path, string $name): string { return rtrim($path, '/') . '/' . $name; }
 
+final class FtpDataTlsError extends RuntimeException {}
+
 final class FtpReader {
+    private ?CurlHandle $connection = null;
+    private bool $useEpsv = true;
+
     public function __construct(private array $settings) {
         if (!preg_match('/\A(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)\z/', $settings['host'])
             || $settings['port'] < 1 || $settings['port'] > 65535)
@@ -48,8 +53,10 @@ final class FtpReader {
         $url = 'ftp://' . $this->settings['host'] . ':' . $this->settings['port']
             . implode('/', array_map('rawurlencode', explode('/', $path)));
         checkpoint();
-        $curl = curl_init($url);
+        $curl = $this->connection ??= curl_init();
+        curl_reset($curl);
         $defaults = [
+            CURLOPT_URL => $url, CURLOPT_FTP_USE_EPSV => $this->useEpsv,
             CURLOPT_USERNAME => $this->settings['user'], CURLOPT_PASSWORD => $this->settings['password'],
             CURLOPT_FTPSSLAUTH => CURLFTPAUTH_TLS, CURLOPT_USE_SSL => $this->settings['tls'] ? CURLUSESSL_ALL : CURLUSESSL_NONE,
             CURLOPT_SSL_VERIFYPEER => true, CURLOPT_SSL_VERIFYHOST => 2, CURLOPT_FTP_SKIP_PASV_IP => true,
@@ -70,9 +77,14 @@ final class FtpReader {
         if (curl_exec($curl) === false) {
             checkpoint();
             $code = curl_errno($curl);
+            $ftp = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+            $this->connection = null;
+            if ($this->settings['tls'] && $code === CURLE_SSL_CONNECT_ERROR && in_array($ftp, [125, 150], true)) {
+                $this->useEpsv = false;
+                throw new FtpDataTlsError("FTPS veri kanalı kurulamadı: $path (bağlantı kodu $code, FTP $ftp).", $code);
+            }
             if ($code === CURLE_COULDNT_RESOLVE_HOST)
                 throw new RuntimeException('FTP sunucu adı çözümlenemedi. Sunucu adresini ve internet bağlantısını kontrol edin.', $code);
-            $ftp = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
             throw new RuntimeException("FTP işlemi tamamlanamadı (bağlantı kodu $code, FTP $ftp).", $code);
         }
     }
@@ -85,12 +97,12 @@ final class FtpReader {
         };
         $machine = true;
         try {
-            $this->request(rtrim($path, '/') . '/', [CURLOPT_CUSTOMREQUEST => 'MLSD', CURLOPT_WRITEFUNCTION => $collect]);
+            $this->listRequest($path, 'MLSD', $collect, $raw);
         } catch (RuntimeException $error) {
             if (!in_array($error->getCode(), [9, 11, 19, 21], true)) throw $error;
             $machine = false;
             $raw = '';
-            $this->request(rtrim($path, '/') . '/', [CURLOPT_CUSTOMREQUEST => 'LIST -a', CURLOPT_WRITEFUNCTION => $collect]);
+            $this->listRequest($path, 'LIST -a', $collect, $raw);
         }
         $items = [];
         foreach (preg_split('/\r?\n/', $raw) as $line) {
@@ -124,6 +136,17 @@ final class FtpReader {
         }
         usort($items, static fn($a, $b) => [($a['kind'] !== 'dir'), strtolower($a['name'])] <=> [($b['kind'] !== 'dir'), strtolower($b['name'])]);
         return $items;
+    }
+    private function listRequest(string $path, string $command, callable $collect, string &$raw): void {
+        $options = [CURLOPT_CUSTOMREQUEST => $command, CURLOPT_WRITEFUNCTION => $collect];
+        try {
+            $this->request(rtrim($path, '/') . '/', $options);
+        } catch (FtpDataTlsError $error) {
+            $raw = '';
+            stage('FTPS klasör listesi için veri bağlantısı yeniden kuruluyor: ' . $path);
+            usleep(500000);
+            $this->request(rtrim($path, '/') . '/', $options);
+        }
     }
     public function retrieve(string $remote, string $partial, int $offset): void {
         $out = fopen($partial, $offset ? 'ab' : 'wb');
