@@ -73,6 +73,8 @@ with tempfile.TemporaryDirectory() as directory:
     config = dict(host=ftp_host, resolved=["127.0.0.1"], port=port, user="test", password="fixture", tls=False,
                   folder="/", work=str(root / "work"), selected=["htdocs"])
 
+    activity = []
+
     def run(mode, **overrides):
         settings = config | dict(mode=mode) | overrides
         result = subprocess.run(
@@ -80,7 +82,11 @@ with tempfile.TemporaryDirectory() as directory:
             input=json.dumps(settings) + "\n", text=True, capture_output=True, timeout=60,
         )
         assert result.returncode == 0, (result.stdout, result.stderr)
-        return json.loads(result.stdout.splitlines()[-1])
+        messages = [json.loads(line) for line in result.stdout.splitlines()]
+        activity[:] = [message["status"] for message in messages[:-1] if "status" in message]
+        assert all(set(message) == {"status"} for message in messages[:-1]), messages
+        assert "fixture" not in "\n".join(activity), "Credentials must not appear in the activity log."
+        return messages[-1]
 
     try:
         faults["list"] = 1
@@ -103,6 +109,12 @@ with tempfile.TemporaryDirectory() as directory:
         assert run("zip", target=str(archive), pause=str(pause))["ok"]
         assert faults["retrieve"] == 0
         assert prefix in offsets, offsets
+        assert any("DEVAM:" in line and "index.php" in line and "8192" in line for line in activity), activity
+        assert any("TEKRAR:" in line for line in activity), activity
+        for filename in ["/htdocs/index.php", "/htdocs/.htaccess", "/htdocs/nested/hello world.txt"]:
+            for action in ["BULUNDU:", "İNDİRİLİYOR:", "İNDİRİLDİ:"]:
+                assert any(action in line and filename in line for line in activity), (action, filename, activity)
+        assert any("ZIP EKLENİYOR:" in line and "index.php" in line for line in activity), activity
         with zipfile.ZipFile(archive) as saved:
             assert saved.testzip() is None
             assert saved.read("htdocs/index.php") == sample
@@ -130,6 +142,8 @@ with tempfile.TemporaryDirectory() as directory:
         downloads.clear()
         unchanged = run("copy", target=str(site), changes=True)
         assert unchanged["unchanged"] == 3 and unchanged["files"] == 0, unchanged
+        assert sum("ATLANDI (aynı):" in line for line in activity) == 3, activity
+        assert not any("İNDİRİLİYOR:" in line for line in activity), activity
         assert downloads == [], downloads
 
         remote_index = htdocs / "index.php"
@@ -150,6 +164,9 @@ with tempfile.TemporaryDirectory() as directory:
         assert receipt["unchanged"] == 2 and receipt["files"] == 1, receipt
         assert receipt["remoteFiles"] == 3 and receipt["localFiles"] > receipt["remoteFiles"], receipt
         assert downloads == ["index.php"], downloads
+        assert any("KOPYALANIYOR:" in line and "index.php" in line for line in activity), activity
+        assert any("KORUNUYOR:" in line and "keep.txt" in line for line in activity), activity
+        assert any("Yerel site etkinleştirildi." in line for line in activity), activity
         assert (site / "index.php").read_bytes() == replacement
         assert (site / "keep.txt").read_text() == "keep"
         assert (site / "keep.txt").stat().st_mtime == preserved_time

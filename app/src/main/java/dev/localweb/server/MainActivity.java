@@ -25,7 +25,7 @@ public final class MainActivity extends Activity {
     private LinearLayout[] pages;
     private Button[] tabs;
     private int selectedTab;
-    private Button start, importSite, pullSite, update, openSite, check, backups, ftpSite;
+    private Button start, importSite, pullSite, update, openSite, check, backups, ftpSite, ftpLog;
     private static void updateText(TextView view, String text) {
         if (!text.contentEquals(view.getText())) {
             view.setText(text);
@@ -59,6 +59,7 @@ public final class MainActivity extends Activity {
             boolean ftpActive = FtpScreen.operationActive();
             updateText(ftpSite, ftpActive ? "FTP işlemini duraklat" : "FTP’den site al");
             ftpSite.setEnabled(ftpActive || (!busy && !WebService.active));
+            ftpLog.setEnabled(FtpScreen.hasRecentLog());
             openSite.setEnabled(WebService.ready);
             handler.postDelayed(this, 500);
         }
@@ -156,6 +157,8 @@ public final class MainActivity extends Activity {
                 }
             } else if (!busy && !WebService.active) new FtpScreen(this).open();
         });
+        ftpLog = add(pages[2], "FTP işlem günlüğü", view -> FtpScreen.showRecentLog(this));
+        ftpLog.setEnabled(FtpScreen.hasRecentLog());
         backups = add(pages[2], "Site yedeği", view -> showBackups());
         info(pages[2], "Site aktarımı ve geri yükleme için sunucuyu durdurun.");
         tunnelStatus = info(pages[1], TunnelManager.status);

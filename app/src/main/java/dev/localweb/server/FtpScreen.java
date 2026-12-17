@@ -3,6 +3,8 @@ package dev.localweb.server;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.Context;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.net.Uri;
 import android.text.InputType;
 import android.view.View;
@@ -13,6 +15,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 
@@ -20,6 +23,9 @@ final class FtpScreen {
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     // Keep the pause control available if Android recreates the Activity during a transfer.
     private static volatile File activePauseMarker;
+    private static volatile TransferLog recentLog;
+    private JSONObject loggedRequest;
+    private TransferLog requestLog;
     private final MainActivity activity;
     private final JSONObject settings = new JSONObject();
     private String folder = "/";
@@ -28,6 +34,145 @@ final class FtpScreen {
     FtpScreen(MainActivity activity) { this.activity = activity; }
     static File archive(Context context) { return new File(context.getFilesDir(), "ftp-ready.zip"); }
     static boolean operationActive() { return activePauseMarker != null; }
+    static boolean hasRecentLog() { return recentLog != null; }
+
+    // Keep every event in order, independently of status/UI refresh throttling.
+    // Bounded in-memory history is shared across Activity instances and retries.
+    private static final class TransferLog {
+        private static final int MAX_EVENTS = 1000, MAX_CHARS = 96 * 1024;
+        private static final java.time.format.DateTimeFormatter TIME =
+                java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss", java.util.Locale.ROOT);
+        private final ArrayDeque<String> events = new ArrayDeque<>();
+        private int characters;
+        private long version;
+        private boolean truncated;
+        private String status = "";
+
+        void append(String value) { append(value, true); }
+
+        synchronized void append(String value, boolean updateStatus) {
+            if (value == null || value.isEmpty()) return;
+            if (updateStatus) status = value.length() > 2048 ? value.substring(0, 2048) + "…" : value;
+            String prefix = "[" + java.time.LocalTime.now().format(TIME) + "] ";
+            if (value.length() > MAX_CHARS - prefix.length() - 2) {
+                value = value.substring(0, MAX_CHARS - prefix.length() - 2) + "…";
+                truncated = true;
+            }
+            String event = prefix + value + "\n";
+            events.addLast(event);
+            characters += event.length();
+            while (events.size() > MAX_EVENTS || characters > MAX_CHARS) {
+                characters -= events.removeFirst().length();
+                truncated = true;
+            }
+            version++;
+        }
+
+        synchronized LogSnapshot snapshot(long previous) {
+            if (version == previous) return null;
+            StringBuilder output = new StringBuilder(characters + 96);
+            if (truncated) output.append("… Önceki günlük satırları kaldırıldı.\n");
+            for (String event : events) output.append(event);
+            return new LogSnapshot(version, output.toString(), status);
+        }
+    }
+
+    private static final class LogSnapshot {
+        final long version;
+        final String text, status;
+        LogSnapshot(long version, String text, String status) {
+            this.version = version; this.text = text; this.status = status;
+        }
+    }
+
+    // Poll at a modest rate rather than posting one UI operation for every file.
+    // Stop refreshing as soon as the dialog closes or its Activity is destroyed.
+    private static final class LogView extends ScrollView {
+        private final MainActivity activity;
+        private final TransferLog log;
+        private final TextView text, currentStatus;
+        private long seen = -1;
+        private boolean followOnLayout;
+        private final Runnable refreshLog = new Runnable() {
+            @Override public void run() {
+                if (!isAttachedToWindow() || activity.isFinishing() || activity.isDestroyed()) return;
+                LogSnapshot snapshot = log.snapshot(seen);
+                if (snapshot != null) {
+                    followOnLayout = seen == -1 || followOnLayout || !canScrollVertically(1);
+                    seen = snapshot.version;
+                    if (!snapshot.status.contentEquals(currentStatus.getText()))
+                        currentStatus.setText(snapshot.status);
+                    text.setText(snapshot.text);
+                }
+                postDelayed(this, 250);
+            }
+        };
+
+        LogView(MainActivity activity, TransferLog log, TextView currentStatus) {
+            super(activity);
+            this.activity = activity;
+            this.log = log;
+            this.currentStatus = currentStatus;
+            int density = Math.round(12 * activity.getResources().getDisplayMetrics().density);
+            setBackgroundColor(0xff161b22);
+            setFillViewport(true);
+            text = new TextView(activity);
+            text.setTextColor(0xffe6edf3);
+            text.setTypeface(android.graphics.Typeface.MONOSPACE);
+            text.setTextSize(12);
+            text.setPadding(density, density, density, density);
+            text.setTextIsSelectable(true);
+            addView(text, new ScrollView.LayoutParams(-1, -2));
+        }
+
+        @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            super.onLayout(changed, left, top, right, bottom);
+            // New text height is reliable after the layout pass, not immediately after setText.
+            if (followOnLayout) {
+                followOnLayout = false;
+                scrollTo(0, text.getHeight());
+            }
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            post(refreshLog);
+        }
+        @Override protected void onDetachedFromWindow() {
+            removeCallbacks(refreshLog);
+            super.onDetachedFromWindow();
+        }
+    }
+
+    private static View logPanel(MainActivity activity, TransferLog log) {
+        LinearLayout container = new LinearLayout(activity);
+        container.setOrientation(LinearLayout.VERTICAL);
+        int height = Math.round(activity.getResources().getDisplayMetrics().heightPixels * 0.50f);
+        TextView currentStatus = new TextView(activity);
+        int padding = Math.round(12 * activity.getResources().getDisplayMetrics().density);
+        currentStatus.setPadding(padding, padding, padding, padding);
+        currentStatus.setMaxLines(2);
+        currentStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        container.addView(currentStatus, new LinearLayout.LayoutParams(-1, -2));
+        container.addView(new LogView(activity, log, currentStatus), new LinearLayout.LayoutParams(-1, height));
+        return container;
+    }
+
+    static void showRecentLog(MainActivity activity) {
+        TransferLog log = recentLog;
+        if (log == null) return;
+        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("FTP işlem günlüğü")
+                .setView(logPanel(activity, log)).setPositiveButton("Kapat", null)
+                .setNeutralButton("Kopyala", null).show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> {
+            LogSnapshot snapshot = log.snapshot(-1);
+            ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class);
+            if (snapshot != null && clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("FTP işlem günlüğü", snapshot.text));
+                Toast.makeText(activity, "FTP günlüğü kopyalandı.", Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
 
     static synchronized boolean pauseActiveOperation() throws IOException {
         return pauseOperation(activePauseMarker);
@@ -37,6 +182,8 @@ final class FtpScreen {
         if (marker == null || marker != activePauseMarker) return false;
         if (marker.createNewFile() || marker.isFile()) {
             WebService.status = "FTP duraklatılıyor…";
+            TransferLog log = recentLog;
+            if (log != null) log.append(WebService.status);
             return true;
         }
         return false;
@@ -291,23 +438,27 @@ final class FtpScreen {
 
     private void run(JSONObject data, Result completed, Runnable retry) {
         if (!activity.beginFtpOperation()) { note("Önce yerel sunucuyu durdurun."); return; }
-        TextView progress = new TextView(activity);
-        progress.setText("FTP işlemi sürüyor…");
-        progress.setPadding(24, 24, 24, 24);
+        if (loggedRequest != data) {
+            loggedRequest = data;
+            requestLog = new TransferLog();
+        }
+        TransferLog log = requestLog;
+        recentLog = log;
         String markerName = "ftp-pause-" + java.util.UUID.randomUUID();
         File marker = new File(activity.getFilesDir(), markerName);
         try { data.put("pause", "/aws/" + markerName); }
         catch (JSONException error) { activity.endFtpOperation(); note("FTP isteği oluşturulamadı."); return; }
         activePauseMarker = marker;
         WebService.status = "FTP işlemi sürüyor…";
-        AlertDialog waiting = new AlertDialog.Builder(activity).setTitle("FTP").setView(progress).setCancelable(false)
+        log.append(WebService.status);
+        AlertDialog waiting = new AlertDialog.Builder(activity).setTitle("FTP işlem günlüğü")
+                .setView(logPanel(activity, log)).setCancelable(false)
                 .setNegativeButton("Duraklat", null).show();
         waiting.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         waiting.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(view -> {
             try {
                 if (pauseOperation(marker)) {
                     view.setEnabled(false);
-                    progress.setText("Duraklatılıyor…");
                 }
             } catch (IOException error) { note("Duraklatma isteği gönderilemedi."); }
         });
@@ -318,14 +469,11 @@ final class FtpScreen {
             try {
                 final long[] lastUpdate = {0};
                 result = execute(data, value -> {
+                    log.append(value, !marker.isFile());
                     long now = android.os.SystemClock.elapsedRealtime();
                     if (now - lastUpdate[0] < 150 || marker.isFile()) return;
                     lastUpdate[0] = now;
                     WebService.status = value;
-                    activity.runOnUiThread(() -> {
-                        if (!activity.isFinishing() && !activity.isDestroyed() && !marker.isFile())
-                            progress.setText(value);
-                    });
                 });
                 if (result.optBoolean("paused")) finalStatus = "FTP duraklatıldı. Aynı seçimi yeniden deneyerek devam edebilirsiniz.";
                 else if (result.has("review")) finalStatus = "FTP taraması tamamlandı.";
@@ -339,6 +487,8 @@ final class FtpScreen {
                 finalStatus = "FTP hatası: " + (failure == null ? "İşlem tamamlanamadı." : failure);
             } finally {
                 clearActiveOperation(marker);
+                log.append(finalStatus);
+                if (result != null && result.has("totals")) log.append(result.optString("totals"), false);
                 WebService.status = finalStatus;
                 activity.endFtpOperation();
             }

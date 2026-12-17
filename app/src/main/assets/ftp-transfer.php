@@ -21,6 +21,9 @@ function stage(string $status): void {
     checkpoint();
     emit(['status' => $status]);
 }
+function fileSizeLabel(array $entry): string {
+    return is_int($entry['size'] ?? null) ? ' • ' . number_format($entry['size'], 0, ',', '.') . ' bayt' : '';
+}
 function fail(string $message): never { throw new RuntimeException($message); }
 function directories(string $path): void {
     if (!is_dir($path) && !mkdir($path, 0700, true) && !is_dir($path)) fail('Yerel klasör oluşturulamadı.');
@@ -244,6 +247,7 @@ function inventory(FtpReader $ftp, array $selection, string $folder, bool $strip
             if (isset($used[$id])) fail('Seçimde aynı yerel ada karşılık gelen dosyalar var.');
             $used[$id] = true;
             $entries[] = $entry + ['remote' => $remote, 'local' => $local];
+            if ($entry['kind'] === 'file') stage('BULUNDU: ' . $remote . fileSizeLabel($entry));
         }
         if ($entry['kind'] === 'dir') {
             stage('Klasör taranıyor: ' . $remote);
@@ -265,8 +269,11 @@ function inventory(FtpReader $ftp, array $selection, string $folder, bool $strip
 
 function download(FtpReader $ftp, array $entries, string $spool): array {
     directories($spool);
-    foreach ($entries as $index => &$entry) {
+    $total = count(array_filter($entries, static fn($entry) => $entry['kind'] === 'file'));
+    $index = 0;
+    foreach ($entries as &$entry) {
         if ($entry['kind'] === 'dir') continue;
+        $index++;
         $known = is_int($entry['size']);
         $reusable = $known && $entry['modified'] !== '';
         $key = hash('sha256', json_encode([$entry['remote'], $entry['size'], $entry['modified']], JSON_THROW_ON_ERROR));
@@ -274,20 +281,26 @@ function download(FtpReader $ftp, array $entries, string $spool): array {
         $part = $done . '.part';
         $entry['source'] = $done;
         clearstatcache(true, $done);
-        if ($reusable && is_file($done) && filesize($done) === $entry['size']) continue;
-        stage('İndiriliyor: ' . $entry['remote'] . ' • ' . ($index + 1) . ' / ' . count($entries));
+        $label = '[' . $index . '/' . $total . '] ' . $entry['remote'] . fileSizeLabel($entry);
+        if ($reusable && is_file($done) && filesize($done) === $entry['size']) {
+            stage('ÖNBELLEKTEN: ' . $label);
+            continue;
+        }
+        stage('İNDİRİLİYOR: ' . $label);
         $last = null;
         for ($attempt = 0; $attempt < 4; $attempt++) {
             clearstatcache(true, $part);
             $offset = $reusable && is_file($part) ? (int)filesize($part) : 0;
             if ($known && $offset >= $entry['size']) $offset = 0;
             try {
+                if ($offset > 0) stage('DEVAM: ' . $entry['remote'] . ' • ' . $offset . ' bayttan');
                 $ftp->retrieve($entry['remote'], $part, $offset);
                 clearstatcache(true, $part);
                 if ($known && filesize($part) !== $entry['size'])
                     throw new FtpRequestError('İndirilen dosyanın boyutu FTP’dekiyle eşleşmedi.', 18, 0);
                 if (!rename($part, $done)) fail('İndirilen dosya yerelde tamamlanamadı.');
                 $last = null;
+                stage('İNDİRİLDİ: ' . $label);
                 break;
             } catch (RuntimeException $error) {
                 if ($error instanceof TransferPaused) throw $error;
@@ -296,7 +309,7 @@ function download(FtpReader $ftp, array $entries, string $spool): array {
                 if ($restart && is_file($part) && !unlink($part)) fail('Geçici dosya sıfırlanamadı.');
                 if (!$restart && (!$error instanceof FtpRequestError || !$error->retryable())) throw $error;
                 if ($attempt < 3) {
-                    stage('Yeniden deneniyor: ' . $entry['remote'] . ' • ' . ($attempt + 2) . ' / 4');
+                    stage('TEKRAR: ' . $entry['remote'] . ' • ' . ($attempt + 2) . ' / 4 · ' . $error->getMessage());
                     ftpRetryDelay($attempt);
                 }
             }
@@ -314,9 +327,11 @@ function makeZip(array $entries, string $target): void {
     try {
         foreach ($entries as $entry) {
             checkpoint();
+            stage('ZIP EKLENİYOR: ' . $entry['local']);
             $ok = $entry['kind'] === 'dir' ? $zip->addEmptyDir($entry['local']) : $zip->addFile($entry['source'], $entry['local']);
             if (!$ok) fail('Bir dosya ZIP’e eklenemedi.');
         }
+        stage('ZIP yazılıyor…');
         if (!$zip->close()) fail('ZIP tamamlanamadı; boş alanı kontrol edin.');
         if ($zip->open($part, ZipArchive::CHECKCONS) !== true) fail('Tamamlanan ZIP doğrulanamadı.');
         $count = $zip->numFiles;
@@ -361,6 +376,8 @@ function rememberFtpCopy(string $manifest, array $baseline, array $entries, stri
     foreach ($entries as $entry) {
         if ($entry['kind'] !== 'file') continue;
         $local = $site . '/' . $entry['local'];
+        // The site is already committed, so do not interrupt manifest recording here.
+        emit(['status' => 'KAYIT DOĞRULANIYOR: ' . $entry['local']]);
         $source = hash_file('sha256', $entry['source']);
         if ($source !== false && is_file($local) && !is_link($local)
             && hash_file('sha256', $local) === $source) {
@@ -393,6 +410,7 @@ function ftpConflicts(array $entries, string $site, string $policy): array {
                     if ($hash !== false && $hash === hash_file('sha256', $entry['source'])) $identical++;
                 }
             } elseif ($policy === 'skip') {
+                stage('ATLANDI (çakışma): ' . $entry['remote']);
                 continue;
             } elseif ($policy === 'both') {
                 $directory = dirname($entry['local']);
@@ -436,6 +454,7 @@ function copyTree(string $source, string $target, array $omitted = [], string $p
         if ($entry->isDir()) copyTree($entry->getPathname(), $out, $omitted, $relative . '/');
         elseif (!$entry->isFile()) fail('Yerel site kopyalanamadı.');
         elseif (!isset($omitted[$relative])) {
+            stage('KORUNUYOR: ' . $relative);
             if (!copy($entry->getPathname(), $out)) fail('Yerel site kopyalanamadı.');
             // Unchanged files should retain their original modification time.
             @touch($out, $entry->getMTime());
@@ -465,18 +484,20 @@ function mergeSite(array $entries, string $site, array $removed = [], bool $show
             $target = $stage . '/' . $entry['local'];
             if ($entry['kind'] === 'dir') directories($target);
             else {
-                if ($showPaths) stage($entry['remote'] . ' → ' . $site . '/' . $entry['local']);
+                stage('KOPYALANIYOR: ' . ($showPaths ? $entry['remote'] . ' → ' : '') . $site . '/' . $entry['local']);
                 directories(dirname($target));
                 if (is_dir($target) || !copy($entry['source'], $target)) fail('Seçilen dosya yerel siteye kopyalanamadı.');
+                stage('HAZIR: ' . $entry['local']);
             }
         }
-        checkpoint();
+        stage('Yerel site etkinleştiriliyor…');
         removeStaging($backup);
         if (is_dir($site) && !rename($site, $backup)) fail('Mevcut site yedeklenemedi.');
         if (!rename($stage, $site)) {
             if (is_dir($backup) && !@rename($backup, $site)) fail('Yeni site etkinleştirilemedi. Önceki site: ' . basename($backup));
             fail('Yeni site etkinleştirilemedi.');
         }
+        emit(['status' => 'Yerel site etkinleştirildi. Eski geçici kopya temizleniyor…']);
         // A failed cleanup cannot make an already completed swap fail.
         try { removeStaging($backup); } catch (Throwable) {}
     } finally { removeStaging($stage); }
@@ -696,6 +717,7 @@ try {
         [$settings['selected'], $useHtdocs] = defaultFtpSelection($rootItems, $folder);
         if ($useHtdocs) $strip = true;
     }
+    stage('Uzak dosya listesi taranıyor…');
     $snapshot = !$settings['selected'] && $rootItems !== null
         ? [] : inventory($ftp, $settings['selected'], $folder, $strip, $rootItems);
     $entries = $snapshot;
@@ -717,8 +739,15 @@ try {
                 $local = $site . '/' . $entry['local'];
                 $empty = $entry['kind'] === 'file' && $entry['size'] === 0
                     && is_file($local) && !is_link($local) && filesize($local) === 0;
-                if (!$empty && !ftpUnchanged($entry, $baseline, $site)) return true;
-                if ($entry['kind'] === 'file') $unchanged++;
+                if ($entry['kind'] === 'file') stage('KARŞILAŞTIRILIYOR: ' . $entry['remote'] . fileSizeLabel($entry));
+                if (!$empty && !ftpUnchanged($entry, $baseline, $site)) {
+                    if ($entry['kind'] === 'file') stage('DOĞRULAMA/İNDİRME GEREKLİ: ' . $entry['remote']);
+                    return true;
+                }
+                if ($entry['kind'] === 'file') {
+                    $unchanged++;
+                    stage('ATLANDI (aynı): ' . $entry['remote']);
+                }
                 return false;
             }));
         }
@@ -761,6 +790,7 @@ try {
     $entries = download($ftp, $entries, $spool);
     // Refuse to publish a mixed snapshot if the remote directory changed while reading it.
     // For auto-selection also detect newly added top-level files, outside the old selection.
+    stage('Uzak dosya listesi yeniden doğrulanıyor…');
     $freshRoot = $rootItems === null ? null : $ftp->list($folder);
     if (($freshRoot !== null && defaultFtpSelection($freshRoot, $folder)[0] !== $settings['selected'])
         || $snapshot !== inventory($ftp, $settings['selected'], $folder, $strip, $freshRoot))
@@ -775,8 +805,11 @@ try {
         if (!empty($settings['changes'])) {
             $entries = array_values(array_filter($entries, static function ($entry) use ($site, &$unchanged) {
                 checkpoint();
-                if ($entry['kind'] !== 'file' || !ftpFileHashMatches($site . '/' . $entry['local'], $entry['source'])) return true;
+                if ($entry['kind'] !== 'file') return true;
+                stage('İÇERİK DOĞRULANIYOR: ' . $entry['remote']);
+                if (!ftpFileHashMatches($site . '/' . $entry['local'], $entry['source'])) return true;
                 $unchanged++;
+                stage('ATLANDI (içerik aynı): ' . $entry['remote']);
                 return false;
             }));
         }

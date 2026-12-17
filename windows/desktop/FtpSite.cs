@@ -50,6 +50,22 @@ internal sealed class FtpSiteWindow : Form
     private readonly CheckBox changesOnly = new CheckBox { Text = "Yalnız değişen dosyaları kopyala" };
     private readonly Label targetLabel = new Label { AutoEllipsis = true };
     private readonly Label result = new Label { Text = "FTP hesabınıza bağlanın." };
+    private readonly Label logTitle = new Label { Text = "FTP işlem günlüğü (son 5.000 satır)" };
+    private readonly Button copyLog = new Button { Text = "Günlüğü kopyala" };
+    private readonly Button expandLog = new Button { Text = "Günlüğü büyüt" };
+    private Form logWindow;
+    private RichTextBox expandedTerminal;
+    private bool logTruncated;
+    private bool pauseRequested;
+    private readonly RichTextBox terminal = CreateTerminal();
+    private readonly Timer progressTimer = new Timer { Interval = 100 };
+    private readonly object progressLock = new object();
+    private readonly Queue<string> pendingProgress = new Queue<string>();
+    private const int RetainedLogLines = 5000;
+    private const int PendingLogLines = 10000;
+    private const int RetainedLogCharacters = 1024 * 1024;
+    private string latestProgress;
+    private int omittedProgress;
     private readonly List<Entry> entries = new List<Entry>();
     private readonly ProgressBar activityBar = new ProgressBar { Style = ProgressBarStyle.Marquee, Visible = false };
     private readonly Button pause = new Button { Text = "Duraklat", Enabled = false };
@@ -78,9 +94,9 @@ internal sealed class FtpSiteWindow : Form
         SitePath = destination;
         Text = "FTP’den site al";
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(705, 594);
+        ClientSize = new Size(705, 758);
         Font = new Font("Segoe UI", 10);
-        MinimumSize = new Size(720, 634);
+        MinimumSize = new Size(720, 686);
         AddField("Sunucu", host, 18, 18, 275);
         AddField("Port", port, 310, 18, 94);
         tls.SetBounds(425, 42, 210, 29);
@@ -136,16 +152,39 @@ internal sealed class FtpSiteWindow : Form
             try {
                 File.WriteAllBytes(pauseMarker, new byte[0]);
                 pause.Enabled = false;
+                pauseRequested = true;
+                FlushProgress();
                 result.Text = "Duraklatılıyor…";
-            } catch (IOException) { result.Text = "Duraklatma isteği gönderilemedi."; }
-            catch (UnauthorizedAccessException) { result.Text = "Duraklatma isteği gönderilemedi."; }
+                Log(result.Text);
+            } catch (IOException) { result.Text = "Duraklatma isteği gönderilemedi."; Log(result.Text); }
+            catch (UnauthorizedAccessException) { result.Text = "Duraklatma isteği gönderilemedi."; Log(result.Text); }
         };
         resume.Click += async delegate { if (!busy && pausedOperation != null) await pausedOperation(); };
         result.SetBounds(18, 555, 660, 24);
         activityBar.SetBounds(18, 582, 660, 5);
         activityBar.Anchor = AnchorStyles.Left | AnchorStyles.Bottom | AnchorStyles.Right;
         result.Anchor = AnchorStyles.Left | AnchorStyles.Bottom | AnchorStyles.Right;
-        Controls.AddRange(new Control[] { tls, items, result, activityBar, pause, resume, changesOnly, targetLabel });
+        logTitle.SetBounds(18, 596, 350, 22);
+        logTitle.Anchor = AnchorStyles.Left | AnchorStyles.Bottom | AnchorStyles.Right;
+        copyLog.SetBounds(538, 591, 146, 27);
+        copyLog.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
+        copyLog.Click += delegate {
+            FlushProgress();
+            if (terminal.TextLength == 0) return;
+            try { Clipboard.SetText(terminal.Text); if (!busy) result.Text = "FTP günlüğü panoya kopyalandı."; }
+            catch (System.Runtime.InteropServices.ExternalException) { if (!busy) result.Text = "FTP günlüğü kopyalanamadı."; }
+        };
+        expandLog.SetBounds(386, 591, 146, 27);
+        expandLog.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
+        expandLog.Click += delegate { ShowExpandedLog(); };
+        terminal.SetBounds(18, 619, 666, 124);
+        terminal.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+        Controls.AddRange(new Control[] { tls, items, result, activityBar, pause, resume, changesOnly, targetLabel, logTitle, terminal, copyLog, expandLog });
+        progressTimer.Tick += delegate { FlushProgress(); };
+        FormClosed += delegate { progressTimer.Stop(); progressTimer.Dispose(); };
+        // Fit a smaller screen by giving up file-list height, not log space.
+        int availableHeight = Screen.FromPoint(Cursor.Position).WorkingArea.Height - 42;
+        if (Height > availableHeight) Height = Math.Max(MinimumSize.Height, availableHeight);
         try {
             if (File.Exists(ProfilePath)) {
                 var payload = ProtectedData.Unprotect(File.ReadAllBytes(ProfilePath), null, DataProtectionScope.CurrentUser);
@@ -213,6 +252,7 @@ internal sealed class FtpSiteWindow : Form
             connection = stamp;
             listed = true;
             result.Text = entries.Count + " öğe · Klasörü açmak için çift tıklayın.";
+            Log(result.Text);
         });
     }
 
@@ -283,7 +323,8 @@ internal sealed class FtpSiteWindow : Form
                 BeginInvoke((Action)(async () => {
                     bool pending = Convert.ToInt32(reply["changed"]) > 0;
                     bool approved = ShowReview(this, "FTP karşılaştırması", (string)reply["summary"], pending);
-                    if (!pending || !approved) { result.Text = "FTP taraması tamamlandı."; return; }
+                    if (!pending || !approved) { result.Text = "FTP taraması tamamlandı."; Log(result.Text); return; }
+                    Log("FTP değişiklikleri onaylandı.");
                     input["scan"] = false;
                     input["review"] = reply["review"];
                     await CopyOrArchive(input);
@@ -313,6 +354,7 @@ internal sealed class FtpSiteWindow : Form
                         }
                         if (dialog.ShowDialog(this) != DialogResult.OK || policy == null) {
                             result.Text = "Yerel kopya iptal edildi.";
+                            Log(result.Text);
                             return;
                         }
                         input["conflict"] = policy;
@@ -325,6 +367,7 @@ internal sealed class FtpSiteWindow : Form
             if (copy) SiteCopied = true;
             result.Text = copy ? reply["files"] + " dosya kopyalandı, " + reply["unchanged"] + " değişmemiş dosya atlandı." : "ZIP yedeği kaydedildi.";
             string totals = reply.ContainsKey("totals") ? Environment.NewLine + Environment.NewLine + reply["totals"] : "";
+            Log(result.Text + totals);
             MessageBox.Show(this, result.Text + totals, "FTP");
         });
     }
@@ -355,23 +398,30 @@ internal sealed class FtpSiteWindow : Form
     private async Task Work(Dictionary<string, object> input, Action<Dictionary<string, object>> done)
     {
         try { Directory.CreateDirectory(workspace); }
-        catch (Exception error) { result.Text = "FTP çalışma klasörü açılamadı: " + error.GetType().Name; return; }
+        catch (Exception error) { result.Text = "FTP çalışma klasörü açılamadı: " + error.GetType().Name; Log(result.Text); return; }
         pauseMarker = Path.Combine(workspace, "pause-" + Guid.NewGuid().ToString("N"));
         input["pause"] = pauseMarker;
+        bool resuming = pausedOperation != null;
         pausedOperation = null;
         busy = true;
+        pauseRequested = false;
         activityBar.Visible = true;
         result.Text = "FTP işlemi sürüyor…";
-        foreach (Control control in Controls) if (control != result) control.Enabled = false;
+        foreach (Control control in Controls)
+            if (control != result && control != terminal && control != logTitle && control != copyLog && control != expandLog) control.Enabled = false;
         pause.Enabled = true;
+        Log(resuming ? "FTP işlemine devam ediliyor…" : "FTP işlemi başlatıldı…");
+        progressTimer.Start();
         try
         {
             while (true)
             {
                 try {
                     var reply = await Task.Run(() => Execute(input));
+                    FlushProgress();
                     if (reply.ContainsKey("paused")) {
                         result.Text = "FTP işlemi duraklatıldı.";
+                        Log(result.Text);
                         pausedOperation = () => Work(input, done);
                     }
                     else done(reply);
@@ -379,7 +429,9 @@ internal sealed class FtpSiteWindow : Form
                 }
                 catch (Exception error)
                 {
+                    FlushProgress();
                     result.Text = "FTP işlemi tamamlanamadı.";
+                    Log(result.Text + " " + error.Message);
                     if (MessageBox.Show(this, error.Message + "\n\nYeniden denendiğinde indirilen dosyalar kullanılabilir.",
                             "FTP", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) break;
                     // A previous pause request must never accidentally cancel the retry.
@@ -387,30 +439,142 @@ internal sealed class FtpSiteWindow : Form
                     pauseMarker = Path.Combine(workspace, "pause-" + Guid.NewGuid().ToString("N"));
                     input["pause"] = pauseMarker;
                     pause.Enabled = true;
+                    pauseRequested = false;
                     result.Text = "FTP işlemi yeniden deneniyor…";
+                    Log(result.Text);
                 }
             }
         }
         finally
         {
+            progressTimer.Stop();
+            FlushProgress();
             foreach (Control control in Controls) control.Enabled = true;
             pause.Enabled = false;
             resume.Enabled = pausedOperation != null;
             activityBar.Visible = false;
             try { File.Delete(pauseMarker); } catch (IOException) {} catch (UnauthorizedAccessException) {}
             pauseMarker = null;
+            pauseRequested = false;
             busy = false;
         }
     }
 
-    private Dictionary<string, object> Execute(Dictionary<string, object> input)
+    private static string LogLine(string message)
     {
-        return ExecuteTransfer(package, input, status => {
-            if (IsHandleCreated) BeginInvoke((Action)(() => result.Text = status));
-        });
+        return DateTime.Now.ToString("HH:mm:ss") + "  " + message;
     }
 
-    internal static Dictionary<string, object> ExecuteTransfer(string package, Dictionary<string, object> input, Action<string> progress)
+    private void Log(string message)
+    {
+        AppendLog(LogLine(message) + Environment.NewLine);
+    }
+
+    // The PHP worker delivers all status events; only UI rendering is batched.
+    private void QueueProgress(string status)
+    {
+        lock (progressLock)
+        {
+            if (pendingProgress.Count >= PendingLogLines) { pendingProgress.Dequeue(); omittedProgress++; }
+            pendingProgress.Enqueue(LogLine(status));
+            latestProgress = status;
+        }
+    }
+
+    private void FlushProgress()
+    {
+        string latest;
+        string batch;
+        lock (progressLock)
+        {
+            if (pendingProgress.Count == 0) return;
+            var output = new StringBuilder();
+            if (omittedProgress > 0)
+                output.AppendLine(LogLine(omittedProgress + " eski günlük satırı sınır nedeniyle kaldırıldı."));
+            while (pendingProgress.Count > 0) output.AppendLine(pendingProgress.Dequeue());
+            omittedProgress = 0;
+            batch = output.ToString();
+            latest = latestProgress;
+        }
+        AppendLog(batch);
+        if (!pauseRequested) result.Text = latest;
+    }
+
+    private static RichTextBox CreateTerminal()
+    {
+        return new RichTextBox {
+            ReadOnly = true, WordWrap = false, ScrollBars = RichTextBoxScrollBars.Both,
+            BackColor = Color.FromArgb(23, 28, 34), ForeColor = Color.FromArgb(219, 234, 223),
+            Font = new Font("Consolas", 9), DetectUrls = false, HideSelection = false,
+            AccessibleName = "FTP işlem günlüğü"
+        };
+    }
+
+    private void ShowExpandedLog()
+    {
+        FlushProgress();
+        if (logWindow != null)
+        {
+            logWindow.WindowState = FormWindowState.Normal;
+            logWindow.Activate();
+            return;
+        }
+        var area = Screen.FromControl(this).WorkingArea;
+        logWindow = new Form { Text = logTitle.Text, StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(Math.Min(950, area.Width - 60), Math.Min(560, area.Height - 60)),
+            MinimumSize = new Size(480, 300) };
+        expandedTerminal = CreateTerminal();
+        expandedTerminal.Dock = DockStyle.Fill;
+        expandedTerminal.Text = terminal.Text;
+        logWindow.Controls.Add(expandedTerminal);
+        logWindow.FormClosed += delegate { expandedTerminal = null; logWindow = null; };
+        logWindow.Show(this);
+        expandedTerminal.SelectionStart = expandedTerminal.TextLength;
+        expandedTerminal.ScrollToCaret();
+    }
+
+    private void AppendLog(string text)
+    {
+        if (AppendLogTo(terminal, text) && !logTruncated)
+        {
+            logTruncated = true;
+            logTitle.Text = "FTP günlüğü · eski satırlar kaldırıldı";
+            if (logWindow != null) logWindow.Text = logTitle.Text;
+        }
+        if (expandedTerminal != null) AppendLogTo(expandedTerminal, text);
+    }
+
+    private static bool AppendLogTo(RichTextBox terminal, string text)
+    {
+        terminal.AppendText(text);
+        // Keep a useful tail, even for huge site inventories or long-running transfers.
+        int remove = 0;
+        int line = terminal.GetLineFromCharIndex(terminal.TextLength);
+        if (line > RetainedLogLines)
+            remove = terminal.GetFirstCharIndexFromLine(line - RetainedLogLines);
+        if (terminal.TextLength - remove > RetainedLogCharacters)
+        {
+            int at = terminal.GetLineFromCharIndex(terminal.TextLength - RetainedLogCharacters);
+            int next = terminal.GetFirstCharIndexFromLine(at + 1);
+            remove = Math.Max(remove, next >= 0 ? next : terminal.TextLength - RetainedLogCharacters);
+        }
+        if (remove > 0)
+        {
+            terminal.Select(0, remove);
+            terminal.SelectedText = "";
+        }
+        terminal.SelectionStart = terminal.TextLength;
+        terminal.SelectionLength = 0;
+        terminal.ScrollToCaret();
+        return remove > 0;
+    }
+
+    private Dictionary<string, object> Execute(Dictionary<string, object> input)
+    {
+        return ExecuteTransfer(package, input, QueueProgress, true);
+    }
+
+    internal static Dictionary<string, object> ExecuteTransfer(string package, Dictionary<string, object> input, Action<string> progress, bool allStatuses = false)
     {
         var php = Path.Combine(package, "php", "php.exe");
         var config = Path.Combine(package, "php", "rust-web-server.ini");
@@ -438,7 +602,7 @@ internal sealed class FtpSiteWindow : Form
                     if (message.ContainsKey("status"))
                     {
                         long now = clock.ElapsedMilliseconds;
-                        if (now - lastUpdate >= 150)
+                        if (allStatuses || now - lastUpdate >= 150)
                         {
                             lastUpdate = now;
                             progress((string)message["status"]);
