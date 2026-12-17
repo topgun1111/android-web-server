@@ -356,6 +356,33 @@ function ftpBaseline(string $root, array $settings): string {
     return $root . '/baseline-' . $key . '.json';
 }
 
+// Hash large local files in chunks so slow Android storage remains observable and pausable.
+function ftpHashWithProgress(string $path, string $label, bool $interruptible = true): string|false {
+    $file = fopen($path, 'rb');
+    if ($file === false) return false;
+    $hash = hash_init('sha256');
+    $size = filesize($path);
+    $read = 0;
+    $last = microtime(true);
+    try {
+        while (!feof($file)) {
+            if ($interruptible) checkpoint();
+            $chunk = fread($file, 1024 * 1024);
+            if ($chunk === false || ($chunk === '' && !feof($file))) return false;
+            hash_update($hash, $chunk);
+            $read += strlen($chunk);
+            $now = microtime(true);
+            if ($now - $last >= 1.0) {
+                emit(['status' => $label . ' • ' . number_format($read / 1048576, 1)
+                    . ($size === false ? '' : ' / ' . number_format($size / 1048576, 1)) . ' MB']);
+                $last = $now;
+            }
+        }
+        if ($interruptible) checkpoint();
+        return hash_final($hash);
+    } finally { fclose($file); }
+}
+
 function ftpUnchanged(array $entry, array $baseline, string $site): bool {
     $saved = $baseline[$entry['local']] ?? null;
     $local = $site . '/' . $entry['local'];
@@ -363,14 +390,14 @@ function ftpUnchanged(array $entry, array $baseline, string $site): bool {
     if (!is_array($saved) || !is_int($entry['size']) || $entry['modified'] === ''
         || ($saved['remote'] ?? null) !== ftpStamp($entry)
         || !is_file($local) || is_link($local) || filesize($local) !== $entry['size']) return false;
-    $hash = hash_file('sha256', $local);
+    $hash = ftpHashWithProgress($local, 'YEREL İÇERİK KONTROLÜ: ' . $entry['remote']);
     return $hash !== false && $hash === ($saved['hash'] ?? null);
 }
 
 function ftpFileHashMatches(string $path, string $source): bool {
     if (!is_file($path) || is_link($path) || filesize($path) !== filesize($source)) return false;
-    $hash = hash_file('sha256', $path);
-    return $hash !== false && $hash === hash_file('sha256', $source);
+    $hash = ftpHashWithProgress($path, 'YEREL İÇERİK: ' . $path);
+    return $hash !== false && $hash === ftpHashWithProgress($source, 'İNDİRİLEN İÇERİK: ' . $path);
 }
 
 function rememberFtpCopy(string $manifest, array $baseline, array $entries, string $site): void {
@@ -379,9 +406,9 @@ function rememberFtpCopy(string $manifest, array $baseline, array $entries, stri
         $local = $site . '/' . $entry['local'];
         // The site is already committed, so do not interrupt manifest recording here.
         emit(['status' => 'KAYIT DOĞRULANIYOR: ' . $entry['local']]);
-        $source = hash_file('sha256', $entry['source']);
+        $source = ftpHashWithProgress($entry['source'], 'İNDİRME KAYDI: ' . $entry['local'], false);
         if ($source !== false && is_file($local) && !is_link($local)
-            && hash_file('sha256', $local) === $source) {
+            && ftpHashWithProgress($local, 'YEREL KOPYA KAYDI: ' . $entry['local'], false) === $source) {
             $baseline[$entry['local']] = ['remote' => ftpStamp($entry), 'hash' => $source];
         } else {
             unset($baseline[$entry['local']]);
@@ -591,11 +618,18 @@ function reviewEntry(string $source, string $destination, array $entry): string 
 
 function syncCounts(int $remote, string $site): array {
     $local = 0;
+    emit(['status' => 'Yerel dosya sayısı hesaplanıyor…']);
+    $last = microtime(true);
     try {
         if (is_dir($site)) {
             $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($site, FilesystemIterator::SKIP_DOTS));
             foreach ($files as $file) {
                 if ($file->isFile() && !$file->isLink()) $local++;
+                $now = microtime(true);
+                if ($now - $last >= 1.0) {
+                    emit(['status' => 'Yerel dosya sayılıyor: ' . $local]);
+                    $last = $now;
+                }
             }
         }
     } catch (UnexpectedValueException $error) {
@@ -624,11 +658,15 @@ function ftpSnapshotFacts(array $entries): array {
 
 function ftpReviewFacts(array $entries, string $site): array {
     $facts = [];
+    $total = count($entries);
+    $index = 0;
     foreach ($entries as $entry) {
         checkpoint();
         $local = $site . '/' . $entry['local'];
+        $label = 'ONAY İÇİN DOĞRULAMA [' . (++$index) . '/' . $total . ']: ' . $entry['remote'];
+        stage($label);
         if (is_link($local)) $state = ['link', readlink($local)];
-        elseif (is_file($local)) $state = ['file', hash_file('sha256', $local)];
+        elseif (is_file($local)) $state = ['file', ftpHashWithProgress($local, $label)];
         elseif (is_dir($local)) $state = ['dir'];
         else $state = [file_exists($local) ? 'other' : 'missing'];
         $facts[$entry['local']] = $state;
@@ -789,7 +827,12 @@ try {
     if ($mode === 'copy' && !empty($settings['changes'])) {
         $paths = [];
         $verify = 0;
+        stage('Karşılaştırma raporu hazırlanıyor • ' . count($entries) . ' öğe');
+        $reviewIndex = 0;
         foreach ($entries as $entry) {
+            checkpoint();
+            if (++$reviewIndex % 100 === 0)
+                stage('Rapor hazırlanıyor: ' . $reviewIndex . ' / ' . count($entries));
             $local = $site . '/' . $entry['local'];
             $entry['verify'] = $entry['kind'] === 'file' && is_file($local) && !is_link($local)
                 && ($entry['size'] === null || filesize($local) === $entry['size']);
@@ -800,8 +843,11 @@ try {
         $review = null;
         $refresh = false;
         if (!empty($settings['scan']) || isset($settings['review'])) {
+            stage('Yerel dosya içerikleri onay için doğrulanıyor…');
+            $localFacts = ftpReviewFacts($entries, $site);
+            stage('Onay doğrulama kaydı oluşturuluyor…');
             $reviewHash = hash('sha256', json_encode([
-                ftpSnapshotFacts($snapshot), ftpReviewFacts($entries, $site), $site
+                ftpSnapshotFacts($snapshot), $localFacts, $site
             ], JSON_THROW_ON_ERROR));
             $refresh = isset($settings['review']) && !hash_equals($reviewHash, $settings['review']);
             if (!empty($settings['scan']) || $refresh)
@@ -815,6 +861,7 @@ try {
                 $remote = count(array_filter($snapshot, static fn($entry) => $entry['kind'] === 'file'));
                 $review['summary'] .= "\n" . syncCounts($remote, $site)['totals'];
             }
+            stage('Tarama tamamlandı; karşılaştırma sonucu açılıyor…');
             emit($review + ['unchanged' => $unchanged]);
             exit;
         }

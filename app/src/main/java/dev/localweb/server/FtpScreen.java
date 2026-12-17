@@ -45,6 +45,7 @@ final class FtpScreen {
         private final ArrayDeque<String> events = new ArrayDeque<>();
         private int characters;
         private long version;
+        private long lastEvent = android.os.SystemClock.elapsedRealtime();
         private boolean truncated;
         private String status = "";
 
@@ -65,7 +66,12 @@ final class FtpScreen {
                 characters -= events.removeFirst().length();
                 truncated = true;
             }
+            lastEvent = android.os.SystemClock.elapsedRealtime();
             version++;
+        }
+
+        synchronized long secondsSinceEvent() {
+            return (android.os.SystemClock.elapsedRealtime() - lastEvent) / 1000;
         }
 
         synchronized LogSnapshot snapshot(long previous) {
@@ -90,7 +96,8 @@ final class FtpScreen {
     private static final class LogView extends ScrollView {
         private final MainActivity activity;
         private final TransferLog log;
-        private final TextView text, currentStatus;
+        private final TextView text, currentStatus, elapsed;
+        private final boolean live;
         private long seen = -1;
         private boolean followOnLayout;
         private final Runnable refreshLog = new Runnable() {
@@ -102,17 +109,30 @@ final class FtpScreen {
                     seen = snapshot.version;
                     if (!snapshot.status.contentEquals(currentStatus.getText()))
                         currentStatus.setText(snapshot.status);
-                    text.setText(snapshot.text);
+                    // Keep the full bounded history for copying, but avoid laying out 96 KiB on each refresh.
+                    String visible = snapshot.text;
+                    if (visible.length() > 16000) {
+                        int first = visible.indexOf('\n', visible.length() - 16000);
+                        if (first >= 0) visible = "… Önceki günlük satırları gizli; tam günlük kopyalanabilir.\n" + visible.substring(first + 1);
+                    }
+                    text.setText(visible);
                 }
-                postDelayed(this, 250);
+                if (live) {
+                    long seconds = log.secondsSinceEvent();
+                    elapsed.setText(seconds >= 15 ? "Yeni ilerleme bildirimi yok • " + seconds + " sn"
+                            : "Son güncelleme: " + seconds + " sn önce");
+                }
+                postDelayed(this, 500);
             }
         };
 
-        LogView(MainActivity activity, TransferLog log, TextView currentStatus) {
+        LogView(MainActivity activity, TransferLog log, TextView currentStatus, TextView elapsed, boolean live) {
             super(activity);
             this.activity = activity;
             this.log = log;
             this.currentStatus = currentStatus;
+            this.elapsed = elapsed;
+            this.live = live;
             int density = Math.round(12 * activity.getResources().getDisplayMetrics().density);
             setBackgroundColor(0xff161b22);
             setFillViewport(true);
@@ -144,7 +164,7 @@ final class FtpScreen {
         }
     }
 
-    private static View logPanel(MainActivity activity, TransferLog log) {
+    private static View logPanel(MainActivity activity, TransferLog log, boolean live) {
         LinearLayout container = new LinearLayout(activity);
         container.setOrientation(LinearLayout.VERTICAL);
         int height = Math.round(activity.getResources().getDisplayMetrics().heightPixels * 0.50f);
@@ -154,7 +174,13 @@ final class FtpScreen {
         currentStatus.setMaxLines(2);
         currentStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
         container.addView(currentStatus, new LinearLayout.LayoutParams(-1, -2));
-        container.addView(new LogView(activity, log, currentStatus), new LinearLayout.LayoutParams(-1, height));
+        TextView elapsed = new TextView(activity);
+        if (live) {
+            elapsed.setTextSize(12);
+            elapsed.setPadding(padding, 0, padding, padding / 2);
+            container.addView(elapsed, new LinearLayout.LayoutParams(-1, -2));
+        }
+        container.addView(new LogView(activity, log, currentStatus, elapsed, live), new LinearLayout.LayoutParams(-1, height));
         return container;
     }
 
@@ -162,7 +188,7 @@ final class FtpScreen {
         TransferLog log = recentLog;
         if (log == null) return;
         AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("FTP işlem günlüğü")
-                .setView(logPanel(activity, log)).setPositiveButton("Kapat", null)
+                .setView(logPanel(activity, log, false)).setPositiveButton("Kapat", null)
                 .setNeutralButton("Kopyala", null).show();
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> {
             LogSnapshot snapshot = log.snapshot(-1);
@@ -404,8 +430,22 @@ final class FtpScreen {
     private void runTransfer(JSONObject data) {
         run(data, result -> {
             if (result.has("review")) {
-                AlertDialog.Builder review = new AlertDialog.Builder(activity).setTitle("FTP tarama sonucu")
-                        .setMessage(result.optString("summary")).setNegativeButton("Kapat", null);
+                String report = result.optString("summary");
+                AlertDialog.Builder review = new AlertDialog.Builder(activity).setTitle(
+                        result.optBoolean("refreshed") ? "FTP güncel tarama sonucu" : "FTP tarama sonucu")
+                        .setNegativeButton("Kapat", null);
+                if (report.length() <= 16000) review.setMessage(report);
+                else {
+                    // A virtualized list keeps a large comparison responsive without omitting any rows.
+                    ListView rows = new ListView(activity);
+                    rows.setAdapter(new ArrayAdapter<String>(activity, android.R.layout.simple_list_item_1,
+                            report.split("\\n\\n", -1)));
+                    LinearLayout area = new LinearLayout(activity);
+                    area.setOrientation(LinearLayout.VERTICAL);
+                    int height = Math.round(activity.getResources().getDisplayMetrics().heightPixels * 0.60f);
+                    area.addView(rows, new LinearLayout.LayoutParams(-1, height));
+                    review.setView(area);
+                }
                 if (result.optInt("changed") > 0) review.setPositiveButton("Kopyala", (dialog, which) -> {
                     try { data.put("scan", false).put("review", result.getString("review")); runTransfer(data); }
                     catch (JSONException error) { note("Tarama sonucu uygulanamadı."); }
@@ -452,7 +492,7 @@ final class FtpScreen {
         WebService.status = "FTP işlemi sürüyor…";
         log.append(WebService.status);
         AlertDialog waiting = new AlertDialog.Builder(activity).setTitle("FTP işlem günlüğü")
-                .setView(logPanel(activity, log)).setCancelable(false)
+                .setView(logPanel(activity, log, true)).setCancelable(false)
                 .setNegativeButton("Duraklat", null).show();
         waiting.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         waiting.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(view -> {
@@ -568,11 +608,17 @@ final class FtpScreen {
                     if (event.has("status")) {
                         String value = event.optString("status");
                         progress.accept(value);
-                    } else reply = event;
+                    } else {
+                        reply = event;
+                        progress.accept("FTP yanıtı alındı; işlem kapatılıyor…");
+                        break;
+                    }
                 }
             }
             if (reply != null && reply.has("error")) throw new IOException(reply.getString("error"));
-            if (process.waitFor() != 0 || reply == null) throw new IOException("FTP istemcisi tamamlanamadı.");
+            if (!process.waitFor(15, java.util.concurrent.TimeUnit.SECONDS))
+                throw new IOException("FTP yanıtı alındı ancak işlem kapanmadı. Yeniden denemeden önce sonucu kontrol edin.");
+            if (process.exitValue() != 0 || reply == null) throw new IOException("FTP istemcisi tamamlanamadı.");
             return reply;
         } finally { if (process.isAlive()) process.destroyForcibly(); }
     }
@@ -586,3 +632,4 @@ final class FtpScreen {
         Toast.makeText(activity, message, Toast.LENGTH_LONG).show();
     }
 }
+

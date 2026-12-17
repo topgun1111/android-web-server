@@ -185,6 +185,11 @@ with tempfile.TemporaryDirectory() as directory:
         downloads.clear()
         first = run("copy", target=str(external), changes=True, sync=True, scan=True, selected=[])
         assert first["changed"] == 3 and "3 içerik doğrulaması" in first["summary"], first
+        assert any("Karşılaştırma raporu hazırlanıyor" in line for line in activity), activity
+        assert any("ONAY İÇİN DOĞRULAMA [1/" in line for line in activity), activity
+        assert any("ONAY İÇİN DOĞRULAMA [3/" in line for line in activity), activity
+        assert any("Onay doğrulama kaydı oluşturuluyor" in line for line in activity), activity
+        assert activity[-1] == "Tarama tamamlandı; karşılaştırma sonucu açılıyor…", activity
         assert downloads == [], downloads
         checked = run("copy", target=str(external), changes=True, sync=True, conflict="replace",
                       selected=[], review=first["review"])
@@ -300,6 +305,17 @@ $sha = str_repeat('a', 40);
     ['type' => 'commit', 'mode' => '160000', 'path' => 'vendor/pkg', 'sha' => $sha],
 ]]);
 if (array_keys($files) !== ['index.php'] || array_values($skipped) !== ['linked.php', 'vendor/pkg']) exit(1);
+$file = tempnam(sys_get_temp_dir(), 'ftp-hash-');
+$marker = $file . '.pause';
+try {
+    file_put_contents($file, str_repeat('abcdefgh', 300000));
+    if (ftpHashWithProgress($file, 'fixture') !== hash_file('sha256', $file)) exit(2);
+    touch($marker);
+    $GLOBALS['pauseMarker'] = $marker;
+    $paused = false;
+    try { ftpHashWithProgress($file, 'fixture'); } catch (TransferPaused $error) { $paused = true; }
+    if (!$paused || ftpHashWithProgress($file, 'fixture', false) !== hash_file('sha256', $file)) exit(3);
+} finally { unlink($file); if (is_file($marker)) unlink($marker); }
 '''
 subprocess.run(["php", "-r", tree_test], check=True, timeout=15)
 
