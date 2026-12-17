@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -57,29 +58,154 @@ internal sealed partial class ServerWindow
         actions.Items.Add(menu);
     }
 
-    private async Task CheckUpdates()
+    private sealed class UpdateInfoWindow : Form
     {
-        if (checkingUpdates || changing) return;
+        private readonly Label installed = new Label { AutoSize = true };
+        private readonly Label latest = new Label { AutoSize = true };
+        private readonly Label details = new Label { AutoSize = true, MaximumSize = new Size(490, 0) };
+        private readonly Label stage = new Label { AutoSize = true, MaximumSize = new Size(490, 0) };
+        private readonly Label transfer = new Label { AutoSize = true };
+        private readonly ProgressBar progress = new ProgressBar { Dock = DockStyle.Fill, Maximum = 100 };
+        private readonly Button close = new Button { Text = "Kapat", AutoSize = true, Anchor = AnchorStyles.Right };
+        private bool busy = true;
+
+        internal UpdateInfoWindow(Version current)
+        {
+            Text = "Rust Web Server — Güncelleme";
+            StartPosition = FormStartPosition.CenterParent;
+            AutoScaleMode = AutoScaleMode.Font;
+            ClientSize = new Size(540, 310);
+            MinimumSize = new Size(520, 300);
+            ShowInTaskbar = false;
+            MinimizeBox = false;
+            MaximizeBox = false;
+            installed.Text = "Yüklü sürüm: " + current.ToString(3);
+            latest.Text = "Son sürüm: kontrol ediliyor…";
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(20),
+                ColumnCount = 1, RowCount = 8 };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            for (int i = 0; i < 4; i++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.Controls.Add(installed, 0, 0);
+            layout.Controls.Add(latest, 0, 1);
+            layout.Controls.Add(details, 0, 2);
+            layout.Controls.Add(stage, 0, 3);
+            layout.Controls.Add(progress, 0, 4);
+            layout.Controls.Add(transfer, 0, 5);
+            layout.Controls.Add(close, 0, 7);
+            foreach (Control control in layout.Controls) control.Margin = new Padding(0, 4, 0, 4);
+            Controls.Add(layout);
+            close.Enabled = false;
+            close.Click += delegate { Close(); };
+            FormClosing += delegate(object sender, FormClosingEventArgs args) { if (busy) args.Cancel = true; };
+        }
+
+        internal void SetLatest(string version) { latest.Text = "Son sürüm: " + version; }
+        internal void SetDetails(string value) { details.Text = value; }
+
+        internal void Stage(string value, bool indeterminate)
+        {
+            stage.Text = value;
+            transfer.Text = "";
+            progress.Style = indeterminate ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous;
+            progress.Value = 0;
+        }
+
+        internal void Bytes(long bytes, long expected)
+        {
+            if (expected <= 0) return;
+            progress.Style = ProgressBarStyle.Continuous;
+            int percent = (int)Math.Min(100, 100L * bytes / expected);
+            progress.Value = percent;
+            transfer.Text = FormatBytes(bytes) + " / " + FormatBytes(expected) + "  •  %" + percent;
+        }
+
+        internal void Finish(string value, bool complete)
+        {
+            Stage(value, false);
+            if (complete) progress.Value = 100;
+            busy = false;
+            close.Enabled = true;
+        }
+    }
+
+    private Task CheckUpdates()
+    {
+        if (checkingUpdates || changing) return Task.FromResult(0);
         checkingUpdates = true;
+        bool launched = false;
         try
         {
+            var current = Assembly.GetExecutingAssembly().GetName().Version;
+            using (var window = new UpdateInfoWindow(current))
+            {
+                window.Shown += async delegate
+                {
+                    launched = await PerformUpdate(window, current);
+                    if (launched) window.Close();
+                };
+                window.ShowDialog(this);
+            }
+        }
+        finally { checkingUpdates = false; }
+        if (launched) { exiting = true; Close(); }
+        return Task.FromResult(0);
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        return bytes.ToString("N0") + " B (" + (bytes / 1048576.0).ToString("F1") + " MiB)";
+    }
+
+    private static string PlanDetails(Asset full, Asset partial, long manifestBytes)
+    {
+        if (partial == null) return "İndirme türü: Tam güncelleme\nTam kurulum: " + FormatBytes(full.size)
+            + "\nTahmini indirme: " + FormatBytes(full.size) + " • Tasarruf: %0";
+        long total = partial.size + manifestBytes;
+        return "İndirme türü: Kısmi güncelleme\nTam kurulum: " + FormatBytes(full.size)
+            + "\nKısmi kurulum: " + FormatBytes(partial.size)
+            + "\nUyumluluk bilgisi: " + FormatBytes(manifestBytes)
+            + "\nTahmini toplam: " + FormatBytes(total) + " • Tasarruf: %"
+            + (100.0 * (full.size - total) / full.size).ToString("F1");
+    }
+
+    private async Task<bool> PerformUpdate(UpdateInfoWindow window, Version current)
+    {
+        try
+        {
+            window.Stage("GitHub sürümleri kontrol ediliyor…", true);
             using (var client = GitHubNetwork.Create(true, TimeSpan.FromMinutes(2)))
             {
-                var current = Assembly.GetExecutingAssembly().GetName().Version;
-                var candidate = await FindUpdate(client, current);
+                var candidate = await FindLatestRelease(client);
                 if (candidate == null)
                 {
-                    MessageBox.Show(this, "Daha yeni bir sürüm bulunamadı.", "Rust Web Server");
-                    return;
+                    window.SetLatest("yayımlanmış Windows sürümü bulunamadı");
+                    window.Finish("Güncelleme kontrolü tamamlandı.", false);
+                    return false;
                 }
-                var partial = await FindPartialInstaller(client, candidate, Package);
-                var selected = partial ?? InstallerAsset(candidate);
-                var updateKind = partial == null ? "Tam güncelleme" : "Kısmi güncelleme";
-                var answer = MessageBox.Show(this, "Yeni sürüm: " + candidate.tag_name.Substring(6)
-                    + ". " + updateKind + " (" + (selected.size / 1048576.0).ToString("F1")
-                    + " MB) indirilecek ve sunucu güvenli biçimde durdurulacak.",
+                string version = candidate.tag_name.Substring(6);
+                window.SetLatest(version);
+                if (new Version(version + ".0") <= current)
+                {
+                    window.Finish("Daha yeni bir sürüm bulunamadı.", true);
+                    return false;
+                }
+
+                window.Stage("Yeni sürüm bulundu. Kısmi güncelleme uygunluğu kontrol ediliyor…", true);
+                var partial = await FindPartialInstaller(client, candidate, Package,
+                    message => window.Stage(message, true), window.Bytes);
+                var full = InstallerAsset(candidate);
+                var selected = partial ?? full;
+                long manifestBytes = partial == null ? 0 : candidate.assets.Single(a => a.name == PartialManifestFilename).size;
+                window.SetDetails(PlanDetails(full, partial, manifestBytes)
+                    + (partial == null ? "\nUygun kısmi güncelleme bulunamadı." : ""));
+                window.Stage("Yeni sürüm hazır. İndirme onayı bekleniyor.", false);
+                var answer = MessageBox.Show(window, "Güncelleme indirilsin mi? İndirme doğrulandıktan sonra sunucu güvenli biçimde durdurulacak.",
                     "Windows güncellemesi", MessageBoxButtons.OKCancel);
-                if (answer != DialogResult.OK) return;
+                if (answer != DialogResult.OK) { window.Finish("Güncelleme iptal edildi.", false); return false; }
 
                 var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "Rust Web Server", "updates", candidate.tag_name, Guid.NewGuid().ToString("N"));
@@ -91,30 +217,38 @@ internal sealed partial class ServerWindow
                     bool fallback = false;
                     try
                     {
-                        await DownloadAsset(client, candidate, selected, target, MaximumInstallerSize);
+                        window.Stage(partial == null ? "Tam kurulum indiriliyor…" : "Kısmi kurulum indiriliyor…", false);
+                        await DownloadAsset(client, candidate, selected, target, MaximumInstallerSize, window.Bytes,
+                            () => window.Stage("İndirilen kurulumun SHA-256 doğrulaması yapılıyor…", true));
                     }
                     catch (Exception error)
                     {
                         if (partial == null) throw;
-                        Record("Kısmi güncelleme başarısız. Tam kurulum indiriliyor: " + error.Message);
+                        Record("Kısmi güncelleme başarısız: " + error.Message);
                         fallback = true;
                     }
                     if (fallback)
                     {
-                        var full = InstallerAsset(candidate);
-                        if (MessageBox.Show(this, "Kısmi güncelleme indirilemedi. Tam kurulumu ("
-                            + (full.size / 1048576.0).ToString("F1") + " MB) indirmek ister misiniz?",
-                            "Windows güncellemesi", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+                        window.SetDetails(PlanDetails(full, null, 0));
+                        window.Stage("Kısmi indirme başarısız. Tam kurulum onayı bekleniyor.", false);
+                        if (MessageBox.Show(window, "Kısmi güncelleme indirilemedi veya doğrulanamadı. Tam kurulumu ("
+                            + FormatBytes(full.size) + ") indirmek ister misiniz?",
+                            "Windows güncellemesi", MessageBoxButtons.OKCancel) != DialogResult.OK)
+                        { window.Finish("Güncelleme iptal edildi.", false); return false; }
                         if (File.Exists(target)) File.Delete(target);
                         target = Path.Combine(directory, SetupFilename);
-                        await DownloadInstaller(client, candidate, target);
+                        window.Stage("Tam kurulum indiriliyor…", false);
+                        await DownloadAsset(client, candidate, full, target, MaximumInstallerSize, window.Bytes,
+                            () => window.Stage("İndirilen kurulumun SHA-256 doğrulaması yapılıyor…", true));
                     }
+                    window.Stage("Kurulum doğrulandı. Sunucu güvenli biçimde durduruluyor…", true);
                     if (server != null) await StopServer();
                     if (server != null) throw new IOException("Sunucu kapanmadı. Güncelleme başlatılmadı.");
+                    window.Stage("Doğrulanmış kurulum başlatılıyor…", true);
                     Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
                     launched = true;
-                    exiting = true;
-                    Close();
+                    window.Finish("Kurulum başlatıldı.", true);
+                    return true;
                 }
                 finally { if (!launched) Directory.Delete(directory, true); }
             }
@@ -123,12 +257,18 @@ internal sealed partial class ServerWindow
         {
             string message = GitHubNetwork.Failure(error, "GitHub güncelleme bağlantısı");
             Record(message);
-            ShowError(message);
+            window.Finish("Güncelleme başarısız: " + message, false);
+            return false;
         }
-        finally { checkingUpdates = false; }
     }
 
     internal static async Task<Release> FindUpdate(HttpClient client, Version current)
+    {
+        var latest = await FindLatestRelease(client);
+        return latest != null && new Version(latest.tag_name.Substring(6) + ".0") > current ? latest : null;
+    }
+
+    private static async Task<Release> FindLatestRelease(HttpClient client)
     {
         using (var response = await client.GetAsync(ReleaseEndpoint))
         {
@@ -139,7 +279,7 @@ internal sealed partial class ServerWindow
                     && r.tag_name != null && Regex.IsMatch(r.tag_name, @"\Arust-v[0-9]+\.[0-9]+\.[0-9]+\z")
                     && r.assets != null && r.assets.Any(a => a.name == SetupFilename))
                 .OrderByDescending(r => new Version(r.tag_name.Substring(6) + ".0"))
-                .FirstOrDefault(r => new Version(r.tag_name.Substring(6) + ".0") > current);
+                .FirstOrDefault();
         }
     }
 
@@ -171,7 +311,7 @@ internal sealed partial class ServerWindow
             {
                 if (entry == null || entry.path == null || entry.sha256 == null || entry.size < 0
                         || !Regex.IsMatch(entry.sha256, @"\A[0-9a-fA-F]{64}\z")
-                        || !Regex.IsMatch(entry.path, @"\A(?:php/[A-Za-z0-9 _./+()-]+|cloudflared\.exe)\z")
+                        || !Regex.IsMatch(entry.path, @"\A(?:php/[A-Za-z0-9 _./+()~-]+|cloudflared\.exe)\z")
                         || entry.path.Split('/').Any(p => p == "." || p == ".." || p.Length == 0)
                         || !seen.Add(entry.path))
                     return false;
@@ -192,7 +332,7 @@ internal sealed partial class ServerWindow
         catch (UnauthorizedAccessException) { return false; }
     }
 
-    private static async Task<Asset> FindPartialInstaller(HttpClient client, Release release, string package)
+    private static async Task<Asset> FindPartialInstaller(HttpClient client, Release release, string package, Action<string> status, Action<long, long> progress)
     {
         try
         {
@@ -206,9 +346,11 @@ internal sealed partial class ServerWindow
             var temp = Path.Combine(Path.GetTempPath(), "rust-runtime-" + Guid.NewGuid().ToString("N") + ".json");
             try
             {
-                await DownloadAsset(client, release, manifest, temp, MaximumManifestSize);
+                status("Kısmi güncelleme uyumluluk bilgisi indiriliyor…");
+                await DownloadAsset(client, release, manifest, temp, MaximumManifestSize, progress);
                 var runtime = new JavaScriptSerializer { MaxJsonLength = (int)MaximumManifestSize }
                     .Deserialize<RuntimeManifest>(File.ReadAllText(temp));
+                status("Yüklü PHP ve Cloudflare dosyaları doğrulanıyor…");
                 if (await Task.Run(() => RuntimeMatches(package, runtime))) return partial;
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
@@ -222,7 +364,8 @@ internal sealed partial class ServerWindow
         return DownloadAsset(client, release, InstallerAsset(release), target, MaximumInstallerSize);
     }
 
-    private static async Task DownloadAsset(HttpClient client, Release release, Asset asset, string target, long limit)
+    private static async Task DownloadAsset(HttpClient client, Release release, Asset asset, string target, long limit,
+        Action<long, long> progress = null, Action verifying = null)
     {
         ValidateAsset(asset, limit);
         var url = "https://github.com/topgun1111/android-web-server/releases/download/" + release.tag_name + "/" + asset.name;
@@ -241,13 +384,21 @@ internal sealed partial class ServerWindow
                 var buffer = new byte[65536];
                 long written = 0;
                 int count;
+                var lastUpdate = Stopwatch.StartNew();
+                if (progress != null) progress(0, asset.size);
                 while ((count = await input.ReadAsync(buffer, 0, buffer.Length, timeout.Token)) != 0)
                 {
                     written += count;
                     if (written > asset.size) throw new IOException("Güncelleme dosyası beklenenden büyük.");
                     sha.TransformBlock(buffer, 0, count, buffer, 0);
                     await output.WriteAsync(buffer, 0, count, timeout.Token);
+                    if (progress != null && (written == asset.size || lastUpdate.ElapsedMilliseconds >= 100))
+                    {
+                        progress(written, asset.size);
+                        lastUpdate.Restart();
+                    }
                 }
+                if (verifying != null) verifying();
                 sha.TransformFinalBlock(new byte[0], 0, 0);
                 var digest = BitConverter.ToString(sha.Hash).Replace("-", "");
                 if (written != asset.size || !digest.Equals(asset.digest.Substring(7), StringComparison.OrdinalIgnoreCase))

@@ -20,7 +20,22 @@ public final class MainActivity extends Activity {
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private static volatile boolean busy;
     private static volatile Object pendingUpdate;
+    private static volatile Updates.Offer updateOffer;
+    private static volatile Updates.Download readyUpdate;
+    private static volatile boolean updating, checkedOnce;
+    private static volatile UpdateState updateState = new UpdateState("Henüz kontrol edilmedi.", 0, 0);
+    private static final class UpdateState {
+        final String stage;
+        final long done, total;
+        UpdateState(String stage, long done, long total) {
+            this.stage = stage; this.done = done; this.total = total;
+        }
+    }
     private AlertDialog updateDialog;
+    private TextView updateDetails, updateProgressText;
+    private ProgressBar updateProgress;
+    private Button downloadUpdate;
+    private String installedVersionLabel = "—";
     private boolean resumed;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView status, localAddress, tunnelStatus, publicAddress;
@@ -56,7 +71,7 @@ public final class MainActivity extends Activity {
             tunnelTest.setEnabled(WebService.ready && !TunnelManager.active && !busy);
             importSite.setEnabled(!busy && !WebService.active);
             pullSite.setEnabled(!busy && !WebService.active);
-            update.setEnabled(!busy);
+            refreshUpdatePanel();
             if (resumed && !busy) showPendingUpdate();
             check.setEnabled(!busy);
             backups.setEnabled(!busy && !WebService.active);
@@ -130,7 +145,6 @@ public final class MainActivity extends Activity {
             String page = new File(RuntimeFiles.site(this), "portal.php").isFile() ? "/portal.php" : "/";
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:" + WebService.port + page)));
         });
-        update = add(pages[3], "Güncelle", view -> checkUpdates());
         check = add(pages[0], "Bağlantıyı test et", view -> runTask("Bağlantı testi çalışıyor…", () -> {
             ConnectionCheck.run(this);
             WebService.status = "Bağlantı testi tamamlandı.";
@@ -176,9 +190,17 @@ public final class MainActivity extends Activity {
         add(pages[1], "Cloudflare paneli", view -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://one.dash.cloudflare.com/"))));
         try {
             android.content.pm.PackageInfo version = getPackageManager().getPackageInfo(getPackageName(), 0);
-            info(pages[3], "Yüklü sürüm: " + version.versionName + " (" + version.versionCode + ")");
+            installedVersionLabel = version.versionName + " (" +
+                    (Build.VERSION.SDK_INT >= 28 ? version.getLongVersionCode() : version.versionCode) + ")";
         } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
-        info(pages[3], "Uygun kısmi paket varsa önce o kullanılır; imza ve bütünlük Android tarafından denetlenir.");
+        updateDetails = info(pages[3], "");
+        update = add(pages[3], "Güncellemeleri kontrol et", view -> checkUpdates());
+        downloadUpdate = add(pages[3], "Güncellemeyi indir", view -> chooseUpdateDownload());
+        updateProgressText = info(pages[3], "");
+        updateProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        updateProgress.setMax(100);
+        pages[3].addView(updateProgress, new LinearLayout.LayoutParams(-1, -2));
+        refreshUpdatePanel();
         setContentView(layout);
         selectTab(saved == null ? 0 : saved.getInt("tab", 0));
         handler.post(refresh);
@@ -190,6 +212,7 @@ public final class MainActivity extends Activity {
             pages[i].setVisibility(i == selectedTab ? View.VISIBLE : View.GONE);
             tabs[i].setEnabled(i != selectedTab);
         }
+        if (selectedTab == 3 && !checkedOnce && !busy) checkUpdates();
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -637,20 +660,118 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void refreshUpdatePanel() {
+        Updates.Offer offer = updateOffer;
+        StringBuilder details = new StringBuilder("Yüklü sürüm: ").append(installedVersionLabel)
+                .append("\nSon sürüm: ");
+        if (offer == null) {
+            details.append("—");
+        } else {
+            details.append(offer.latestName()).append(" (").append(offer.latestCode()).append(")");
+            details.append(offer.available() ? "\nYeni sürüm mevcut." : "\nUygulama güncel.");
+            if (offer.available()) {
+                details.append("\nTam APK: ").append(Updates.mb(offer.fullSize()));
+                if (offer.partial()) {
+                    long saved = offer.fullSize() - offer.partialSize();
+                    details.append("\nParça güncelleme: ").append(Updates.mb(offer.partialSize()))
+                            .append("\nİndirme tasarrufu: ").append(Updates.mb(saved))
+                            .append(" (%").append(String.format(java.util.Locale.ROOT, "%.1f",
+                                    100.0 * saved / offer.fullSize())).append(")");
+                } else {
+                    details.append("\nBu sürüm için uygun parça paketi bulunamadı.");
+                }
+            }
+        }
+        updateText(updateDetails, details.toString());
+        update.setEnabled(!busy);
+        boolean available = offer != null && offer.available();
+        downloadUpdate.setVisibility(available ? View.VISIBLE : View.GONE);
+        downloadUpdate.setEnabled(!busy && available);
+        Updates.Download ready = readyUpdate;
+        if (available) updateText(downloadUpdate, ready != null && ready.apk.isFile()
+                ? "Kuruluma hazır — Kur" : offer.partial()
+                ? "Parça güncellemeyi indir (" + Updates.mb(offer.partialSize()) + ")"
+                : "Tam APK indir (" + Updates.mb(offer.fullSize()) + ")");
+        UpdateState state = updateState;
+        String progressText = state.stage;
+        boolean known = state.total > 0;
+        int percent = known ? (int)Math.min(100, Math.max(0, state.done * 100 / state.total)) : 0;
+        if (known) progressText += "\n" + Updates.mb(state.done) + " / " + Updates.mb(state.total) + " · %" + percent;
+        updateText(updateProgressText, progressText);
+        updateProgress.setVisibility(updating || known ? View.VISIBLE : View.GONE);
+        updateProgress.setIndeterminate(updating && !known);
+        if (known) updateProgress.setProgress(percent);
+    }
+
+    private static void reportUpdateProgress(String stage, long done, long total) {
+        updateState = new UpdateState(stage, done, total);
+    }
+
+    // Update status belongs to the version page, not the server's unrelated mutable status line.
+    private void runUpdateTask(String message, Task task) {
+        if (busy) return;
+        busy = true;
+        updating = true;
+        reportUpdateProgress(message, 0, 0);
+        refreshUpdatePanel();
+        WORK.execute(() -> {
+            try { task.run(); }
+            catch (Exception error) {
+                reportUpdateProgress("Hata: " + error.getMessage(), 0, 0);
+                Diagnostics.add("Güncelleme hatası: " + error.getClass().getSimpleName());
+            } finally { updating = false; busy = false; }
+        });
+    }
+
     private void checkUpdates() {
-        runTask("Güncellemeler kontrol ediliyor…", () -> {
+        if (busy) return;
+        checkedOnce = true;
+        updateOffer = null;
+        readyUpdate = null;
+        runUpdateTask("Güncellemeler kontrol ediliyor…", () -> {
+            Updates.Offer offer = Updates.check(getApplicationContext(), MainActivity::reportUpdateProgress);
+            updateOffer = offer;
+            reportUpdateProgress(offer.available() ? "İndirmeye hazır; henüz paket indirilmedi." :
+                    "Uygulama güncel.", 0, 0);
+        });
+    }
+
+    private void chooseUpdateDownload() {
+        Updates.Offer offer = updateOffer;
+        if (offer == null || !offer.available() || busy) return;
+        Updates.Download ready = readyUpdate;
+        if (ready != null && ready.apk.isFile()) {
+            requestInstall(ready.apk);
+            return;
+        }
+        readyUpdate = null;
+        if (offer.partial()) downloadPartial(offer);
+        else {
+            pendingUpdate = new Updates.FullRequired(offer, "Kurulu APK için uygun parça güncelleme yok.");
+            showPendingUpdate();
+        }
+    }
+
+    private void downloadPartial(Updates.Offer offer) {
+        runUpdateTask("Parça güncelleme hazırlanıyor…", () -> {
             try {
-                recordUpdate(Updates.download(this, message -> WebService.status = message));
+                recordUpdate(Updates.download(getApplicationContext(), offer, MainActivity::reportUpdateProgress));
             } catch (Updates.FullRequired consent) {
-                WebService.status = consent.getMessage();
+                reportUpdateProgress(consent.getMessage(), 0, 0);
                 pendingUpdate = consent;
             }
         });
     }
 
     private void recordUpdate(Updates.Download result) {
-        if (result == null) { WebService.status = "Uygulama güncel."; return; }
-        WebService.status = "Güncelleme doğrulandı.";
+        if (result == null) {
+            reportUpdateProgress("Uygulama güncel. Bilgileri yenileyin.", 0, 0);
+            updateOffer = null;
+            readyUpdate = null;
+            return;
+        }
+        reportUpdateProgress("Güncelleme doğrulandı.", result.transferred, result.transferred);
+        readyUpdate = result;
         pendingUpdate = result;
     }
 
@@ -672,8 +793,8 @@ public final class MainActivity extends Activity {
                             Updates.mb(consent.size()) + ". Tam APK yalnızca onayınızla indirilecek.")
                     .setPositiveButton("Tam APK indir", (d, which) -> {
                         clearUpdate();
-                        runTask("Tam APK indiriliyor…", () -> recordUpdate(Updates.downloadFull(
-                                this, consent, message -> WebService.status = message)));
+                        runUpdateTask("Tam APK indiriliyor…", () -> recordUpdate(Updates.downloadFull(
+                                getApplicationContext(), consent.offer, MainActivity::reportUpdateProgress)));
                     })
                     .setNeutralButton("Yeniden dene", (d, which) -> { clearUpdate(); checkUpdates(); })
                     .setNegativeButton("Sonra", (d, which) -> clearUpdate());
@@ -702,7 +823,7 @@ public final class MainActivity extends Activity {
         Intent installer = new Intent(Intent.ACTION_VIEW).setDataAndType(content, "application/vnd.android.package-archive")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         startActivity(installer);
-        WebService.status = "APK Android yükleyicisine gönderildi.";
+        reportUpdateProgress("APK Android yükleyicisine gönderildi.", 0, 0);
     }
 
     private interface Task { void run() throws Exception; }

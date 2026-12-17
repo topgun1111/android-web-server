@@ -26,7 +26,7 @@ New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $lines = @('function PartialRuntimeMatches: Boolean;', 'begin', '  Result := False;')
 foreach ($entry in $entries) {
     # Literal paths only; GetSHA256OfFile must never receive an arbitrary user path.
-    if ($entry.path -notmatch '^(php/[A-Za-z0-9 _./+()-]+|cloudflared\.exe)$' -or $entry.path.Split('/') -contains '..') {
+    if ($entry.path -notmatch '^(php/[A-Za-z0-9 _./+()~-]+|cloudflared\.exe)$' -or $entry.path.Split('/') -contains '..') {
         throw "Unexpected runtime path: $($entry.path)"
     }
     $path = $entry.path.Replace('/', '\')

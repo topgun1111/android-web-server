@@ -112,8 +112,11 @@ internal static class SiteArchiveSmoke
         var cloudflared = Path.Combine(package, "cloudflared.exe");
         File.WriteAllText(php, "runtime1");
         File.WriteAllText(cloudflared, "tunnel");
+        var phpOriginal = Path.Combine(package, "php", "php.ini~orig");
+        File.WriteAllText(phpOriginal, "original ini");
         var files = new List<ServerWindow.RuntimeFile> {
-            RuntimeFixture(package, "php/php.exe"), RuntimeFixture(package, "cloudflared.exe")
+            RuntimeFixture(package, "php/php.exe"), RuntimeFixture(package, "cloudflared.exe"),
+            RuntimeFixture(package, "php/php.ini~orig")
         };
         var manifest = new ServerWindow.RuntimeManifest { schema = 1, files = files };
         Assert(ServerWindow.RuntimeMatches(package, manifest), "Identical runtime should allow partial update.");
