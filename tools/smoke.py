@@ -215,7 +215,20 @@ tap("Site")
 assert any(n.get("text") == "Site ZIP’i aktar" for n in screen().iter("node"))
 assert any(n.get("text") == "GitHub’dan siteyi çek" for n in screen().iter("node"))
 tap("Sürüm")
-assert any(n.get("text") == "Güncelle" for n in screen().iter("node"))
+# The version page checks metadata automatically, but must never download a
+# package until the user presses the separate download control.
+deadline = time.monotonic() + 90
+while time.monotonic() < deadline:
+    nodes = list(screen().iter("node"))
+    check_button = next((n for n in nodes if n.get("text") == "Güncellemeleri kontrol et"), None)
+    if check_button is not None and check_button.get("enabled") == "true":
+        assert any("Yüklü sürüm:" in n.get("text", "") and "Son sürüm:" in n.get("text", "") for n in nodes)
+        assert not any(n.get("text") == "İndirme başarılı" for n in nodes)
+        break
+    time.sleep(1)
+else:
+    raise AssertionError("Version information check did not finish or its controls are missing")
+print("Android version information panel and metadata-only check passed")
 tap("İnternet")
 assert any(n.get("text") == "İnterneti aç" for n in screen().iter("node"))
 tap("İnterneti aç")
