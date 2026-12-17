@@ -38,18 +38,45 @@ function remotePath(string $path): string {
 }
 function child(string $path, string $name): string { return rtrim($path, '/') . '/' . $name; }
 
-final class FtpDataTlsError extends RuntimeException {}
+class FtpRequestError extends RuntimeException {
+    public function __construct(string $message, int $code, public readonly int $ftpStatus) {
+        parent::__construct($message, $code);
+    }
+    public function retryable(): bool {
+        // Retry transport failures and temporary FTP replies, not bad credentials,
+        // missing files, local write failures, or certificate validation errors.
+        return ($this->ftpStatus >= 400 && $this->ftpStatus < 500)
+            || in_array($this->getCode(), [6, 7, 8, 18, 28, 35, 52, 55, 56], true);
+    }
+    public function unsupportedCommand(): bool {
+        return in_array($this->ftpStatus, [500, 501, 502, 504, 550], true)
+            && in_array($this->getCode(), [9, 11, 19, 21], true);
+    }
+}
+final class FtpDataTlsError extends FtpRequestError {}
+
+function ftpRetryDelay(int $attempt): void {
+    // Check for pause during backoff, not only when the next request begins.
+    $delay = min(20, 5 * (1 << $attempt));
+    for ($step = 0; $step < $delay; $step++) {
+        checkpoint();
+        usleep(100000);
+    }
+    checkpoint();
+}
 
 final class FtpReader {
     private ?CurlHandle $connection = null;
     private bool $useEpsv = true;
+    private bool $machineListing = true;
+    private bool $fileTimeSupported = true;
 
     public function __construct(private array $settings) {
         if (!preg_match('/\A(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)\z/', $settings['host'])
             || $settings['port'] < 1 || $settings['port'] > 65535)
             fail('FTP sunucusu veya port geçersiz.');
     }
-    private function request(string $path, array $options): void {
+    private function request(string $path, array $options): CurlHandle {
         $url = 'ftp://' . $this->settings['host'] . ':' . $this->settings['port']
             . implode('/', array_map('rawurlencode', explode('/', $path)));
         checkpoint();
@@ -62,6 +89,8 @@ final class FtpReader {
             CURLOPT_SSL_VERIFYPEER => true, CURLOPT_SSL_VERIFYHOST => 2, CURLOPT_FTP_SKIP_PASV_IP => true,
             CURLOPT_CONNECTTIMEOUT => 15, CURLOPT_LOW_SPEED_LIMIT => 1, CURLOPT_LOW_SPEED_TIME => 45,
             CURLOPT_FOLLOWLOCATION => false, CURLOPT_NOSIGNAL => true,
+            CURLOPT_TCP_KEEPALIVE => 1, CURLOPT_TCP_KEEPIDLE => 30, CURLOPT_TCP_KEEPINTVL => 15,
+            CURLOPT_BUFFERSIZE => 128 * 1024,
             CURLOPT_NOPROGRESS => false, CURLOPT_PROGRESSFUNCTION => static fn() => paused() ? 1 : 0,
         ];
         if (is_file(__DIR__ . '/ftp-ca.pem')) $defaults[CURLOPT_CAINFO] = __DIR__ . '/ftp-ca.pem';
@@ -81,12 +110,13 @@ final class FtpReader {
             $this->connection = null;
             if ($this->settings['tls'] && $code === CURLE_SSL_CONNECT_ERROR && in_array($ftp, [125, 150], true)) {
                 $this->useEpsv = false;
-                throw new FtpDataTlsError("FTPS veri kanalı kurulamadı: $path (bağlantı kodu $code, FTP $ftp).", $code);
+                throw new FtpDataTlsError("FTPS veri kanalı kurulamadı: $path (bağlantı kodu $code, FTP $ftp).", $code, $ftp);
             }
             if ($code === CURLE_COULDNT_RESOLVE_HOST)
-                throw new RuntimeException('FTP sunucu adı çözümlenemedi. Sunucu adresini ve internet bağlantısını kontrol edin.', $code);
-            throw new RuntimeException("FTP işlemi tamamlanamadı (bağlantı kodu $code, FTP $ftp).", $code);
+                throw new FtpRequestError('FTP sunucu adı çözümlenemedi. Sunucu adresini ve internet bağlantısını kontrol edin.', $code, $ftp);
+            throw new FtpRequestError("FTP işlemi tamamlanamadı (bağlantı kodu $code, FTP $ftp).", $code, $ftp);
         }
+        return $curl;
     }
     public function list(string $path): array {
         $raw = '';
@@ -95,15 +125,16 @@ final class FtpReader {
             $raw .= $chunk;
             return strlen($chunk);
         };
-        $machine = true;
-        try {
-            $this->listRequest($path, 'MLSD', $collect, $raw);
-        } catch (RuntimeException $error) {
-            if (!in_array($error->getCode(), [9, 11, 19, 21], true)) throw $error;
-            $machine = false;
-            $raw = '';
-            $this->listRequest($path, 'LIST -a', $collect, $raw);
+        if ($this->machineListing) {
+            try {
+                $this->listRequest($path, 'MLSD', $collect, $raw);
+            } catch (FtpRequestError $error) {
+                if (!$error->unsupportedCommand()) throw $error;
+                $this->machineListing = false;
+            }
         }
+        $machine = $this->machineListing;
+        if (!$machine) $this->listRequest($path, 'LIST -a', $collect, $raw);
         $items = [];
         foreach (preg_split('/\r?\n/', $raw) as $line) {
             if ($line === '' || preg_match('/^total \d+$/iD', $line)) continue;
@@ -119,6 +150,7 @@ final class FtpReader {
                 $name = $m[2];
                 $size = isset($facts['size']) && ctype_digit($facts['size']) ? (int)$facts['size'] : null;
                 $modified = $facts['modify'] ?? '';
+                if (!preg_match('/^[0-9]{14}(?:\.[0-9]+)?$/D', $modified)) $modified = '';
             } else {
                 if (!preg_match('/^([d-l-])[rwxstST-]{9}[+@.]?\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(\S+\s+\d+\s+[\d:]+)\s+(.+)$/D', $line, $m))
                     fail('FTP sunucusunun dosya listeleme biçimi desteklenmiyor.');
@@ -132,20 +164,43 @@ final class FtpReader {
                 $items[] = ['name' => explode(' -> ', $name, 2)[0], 'kind' => 'unsupported'];
                 continue;
             }
-            $items[] = ['name' => $name, 'kind' => $type, 'size' => $size, 'modified' => $modified];
+            $item = ['name' => $name, 'kind' => $type, 'size' => $size, 'modified' => $modified];
+            if (!$machine) {
+                // LIST timestamps omit seconds (often even the year). Never use one
+                // as proof that a file or an interrupted partial is still current.
+                $item['listed'] = $modified;
+                $item['modified'] = $type === 'file' ? $this->fileTime(child($path, segment($name))) : '';
+            }
+            $items[] = $item;
         }
         usort($items, static fn($a, $b) => [($a['kind'] !== 'dir'), strtolower($a['name'])] <=> [($b['kind'] !== 'dir'), strtolower($b['name'])]);
         return $items;
     }
     private function listRequest(string $path, string $command, callable $collect, string &$raw): void {
         $options = [CURLOPT_CUSTOMREQUEST => $command, CURLOPT_WRITEFUNCTION => $collect];
-        try {
-            $this->request(rtrim($path, '/') . '/', $options);
-        } catch (FtpDataTlsError $error) {
+        for ($attempt = 0; ; $attempt++) {
             $raw = '';
-            stage('FTPS klasör listesi için veri bağlantısı yeniden kuruluyor: ' . $path);
-            usleep(500000);
-            $this->request(rtrim($path, '/') . '/', $options);
+            try {
+                $this->request(rtrim($path, '/') . '/', $options);
+                return;
+            } catch (FtpRequestError $error) {
+                if ($attempt >= 3 || !$error->retryable()) throw $error;
+                stage('FTP klasör bağlantısı yeniden kuruluyor: ' . $path . ' • ' . ($attempt + 2) . ' / 4');
+                ftpRetryDelay($attempt);
+            }
+        }
+    }
+    private function fileTime(string $path): string {
+        if (!$this->fileTimeSupported) return '';
+        try {
+            $curl = $this->request($path, [CURLOPT_NOBODY => true, CURLOPT_FILETIME => true, CURLOPT_RETURNTRANSFER => true]);
+            $timestamp = curl_getinfo($curl, CURLINFO_FILETIME);
+            // If MDTM is unavailable, content is compared conservatively instead.
+            if (!is_int($timestamp) || $timestamp < 0) return '';
+            return gmdate('YmdHis', $timestamp);
+        } catch (FtpRequestError $error) {
+            if ($error->unsupportedCommand()) $this->fileTimeSupported = false;
+            return '';
         }
     }
     public function retrieve(string $remote, string $partial, int $offset): void {
@@ -160,17 +215,24 @@ final class FtpReader {
                     $last = $now;
                     $size = number_format(($received + $offset) / 1048576, 1);
                     $expected = $total > 0 ? ' / ' . number_format(($total + $offset) / 1048576, 1) : '';
-                    stage("İndiriliyor: $remote • $size$expected MB");
+                    emit(['status' => "İndiriliyor: $remote • $size$expected MB"]);
                 }
                 return 0;
             };
             $this->request($remote, [CURLOPT_FILE => $out, CURLOPT_RESUME_FROM => $offset,
                 CURLOPT_TRANSFERTEXT => false, CURLOPT_NOPROGRESS => false, CURLOPT_PROGRESSFUNCTION => $progress]);
+            if (!fflush($out)) fail('Yerel geçici dosya kaydedilemedi.');
         } finally { fclose($out); }
     }
 }
 
-function inventory(FtpReader $ftp, array $selection, string $folder, bool $strip): array {
+function defaultFtpSelection(array $rootItems, string $folder): array {
+    $available = array_column($rootItems, 'kind', 'name');
+    if ($folder === '/' && ($available['htdocs'] ?? '') === 'dir') return [['htdocs'], true];
+    return [array_map('strval', array_keys(array_filter($available, static fn($kind) => $kind !== 'unsupported'))), false];
+}
+
+function inventory(FtpReader $ftp, array $selection, string $folder, bool $strip, ?array $rootItems = null): array {
     if (!$selection || count($selection) > 10000) fail('En az bir klasör veya dosya seçin.');
     $entries = [];
     $used = [];
@@ -191,7 +253,7 @@ function inventory(FtpReader $ftp, array $selection, string $folder, bool $strip
             }
         }
     };
-    $lookup = array_column($ftp->list($folder), null, 'name');
+    $lookup = array_column($rootItems ?? $ftp->list($folder), null, 'name');
     foreach ($selection as $selected) {
         $name = segment($selected);
         if (!isset($lookup[$name])) fail('Seçilen dosya FTP’de artık bulunmuyor.');
@@ -215,24 +277,27 @@ function download(FtpReader $ftp, array $entries, string $spool): array {
         if ($reusable && is_file($done) && filesize($done) === $entry['size']) continue;
         stage('İndiriliyor: ' . $entry['remote'] . ' • ' . ($index + 1) . ' / ' . count($entries));
         $last = null;
-        for ($attempt = 0; $attempt < 3; $attempt++) {
+        for ($attempt = 0; $attempt < 4; $attempt++) {
             clearstatcache(true, $part);
             $offset = $reusable && is_file($part) ? (int)filesize($part) : 0;
             if ($known && $offset >= $entry['size']) $offset = 0;
             try {
                 $ftp->retrieve($entry['remote'], $part, $offset);
                 clearstatcache(true, $part);
-                if ($known && filesize($part) !== $entry['size']) fail('İndirilen dosyanın boyutu FTP’dekiyle eşleşmedi.');
+                if ($known && filesize($part) !== $entry['size'])
+                    throw new FtpRequestError('İndirilen dosyanın boyutu FTP’dekiyle eşleşmedi.', 18, 0);
                 if (!rename($part, $done)) fail('İndirilen dosya yerelde tamamlanamadı.');
                 $last = null;
                 break;
             } catch (RuntimeException $error) {
                 if ($error instanceof TransferPaused) throw $error;
                 $last = $error;
-                if ($offset && in_array($error->getCode(), [33, 36], true)) @unlink($part);
-                if ($attempt < 2) {
-                    stage('Yeniden deneniyor: ' . $entry['remote'] . ' • ' . ($attempt + 2) . ' / 3');
-                    usleep(500000 * ($attempt + 1));
+                $restart = $offset && in_array($error->getCode(), [31, 33, 36], true);
+                if ($restart && is_file($part) && !unlink($part)) fail('Geçici dosya sıfırlanamadı.');
+                if (!$restart && (!$error instanceof FtpRequestError || !$error->retryable())) throw $error;
+                if ($attempt < 3) {
+                    stage('Yeniden deneniyor: ' . $entry['remote'] . ' • ' . ($attempt + 2) . ' / 4');
+                    ftpRetryDelay($attempt);
                 }
             }
         }
@@ -359,15 +424,22 @@ function removeStaging(string $directory): void {
     }
     if (!rmdir($directory)) fail('Geçici klasör temizlenemedi.');
 }
-function copyTree(string $source, string $target): void {
+function copyTree(string $source, string $target, array $omitted = [], string $prefix = ''): void {
     if (is_link($source)) fail('Yerel site içinde sembolik bağlantı var.');
     directories($target);
     foreach (new FilesystemIterator($source) as $entry) {
         if ($entry->isLink()) fail('Yerel site içinde sembolik bağlantı var.');
         checkpoint();
-        $out = $target . '/' . $entry->getFilename();
-        if ($entry->isDir()) copyTree($entry->getPathname(), $out);
-        elseif (!$entry->isFile() || !copy($entry->getPathname(), $out)) fail('Yerel site kopyalanamadı.');
+        $name = $entry->getFilename();
+        $out = $target . '/' . $name;
+        $relative = $prefix . $name;
+        if ($entry->isDir()) copyTree($entry->getPathname(), $out, $omitted, $relative . '/');
+        elseif (!$entry->isFile()) fail('Yerel site kopyalanamadı.');
+        elseif (!isset($omitted[$relative])) {
+            if (!copy($entry->getPathname(), $out)) fail('Yerel site kopyalanamadı.');
+            // Unchanged files should retain their original modification time.
+            @touch($out, $entry->getMTime());
+        }
     }
 }
 function mergeSite(array $entries, string $site, array $removed = [], bool $showPaths = false, bool $external = false): void {
@@ -379,7 +451,11 @@ function mergeSite(array $entries, string $site, array $removed = [], bool $show
     removeStaging($stage);
     directories($stage);
     try {
-        if (is_dir($site)) copyTree($site, $stage);
+        // Files that will be replaced or removed need not be copied to staging.
+        // The live site is untouched until the final directory swap.
+        $omitted = array_fill_keys($removed, true);
+        foreach ($entries as $entry) if ($entry['kind'] === 'file') $omitted[$entry['local']] = true;
+        if (is_dir($site)) copyTree($site, $stage, $omitted);
         foreach ($removed as $relative) {
             $file = $stage . '/' . $relative;
             if (is_file($file) && !unlink($file)) fail('Eski site dosyası kaldırılamadı.');
@@ -486,7 +562,8 @@ function reviewEntry(string $source, string $destination, array $entry): string 
         $previous = filesize($destination);
         if ($previous !== false) $label .= ' · yerelde ' . number_format($previous, 0, ',', '.') . ' bayt';
     }
-    if (!empty($entry['modified'])) $label .= ' · FTP zamanı ' . $entry['modified'];
+    $displayTime = ($entry['modified'] ?? '') ?: ($entry['listed'] ?? '');
+    if ($displayTime !== '') $label .= ' · FTP zamanı ' . $displayTime;
     return "$label\n$source → $destination";
 }
 
@@ -613,15 +690,14 @@ try {
     $lock = fopen($root . '/transfer.lock', 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) fail('Başka bir FTP aktarımı yapılıyor.');
     $strip = $mode === 'copy' && empty($settings['sync']);
+    $rootItems = null;
     if ($mode === 'copy' && !empty($settings['changes']) && !$settings['selected']) {
-        $available = array_column($ftp->list($folder), 'kind', 'name');
-        $useHtdocs = $folder === '/' && ($available['htdocs'] ?? '') === 'dir';
-        $settings['selected'] = $useHtdocs
-            ? ['htdocs'] : array_map('strval', array_keys(array_filter($available, static fn($kind) => $kind !== 'unsupported')));
+        $rootItems = $ftp->list($folder);
+        [$settings['selected'], $useHtdocs] = defaultFtpSelection($rootItems, $folder);
         if ($useHtdocs) $strip = true;
     }
-    $snapshot = !$settings['selected'] && !empty($settings['scan']) && $mode === 'copy'
-        ? [] : inventory($ftp, $settings['selected'], $folder, $strip);
+    $snapshot = !$settings['selected'] && $rootItems !== null
+        ? [] : inventory($ftp, $settings['selected'], $folder, $strip, $rootItems);
     $entries = $snapshot;
     $baseline = [];
     $unchanged = 0;
@@ -670,10 +746,24 @@ try {
             exit;
         }
     }
+    // Nothing to publish: the current listing is sufficient, and a full second
+    // walk would repeat every remote directory request without adding safety.
+    if ($mode === 'copy' && !empty($settings['changes']) && !$entries) {
+        $reply = ['ok' => true, 'unchanged' => $unchanged, 'files' => 0];
+        if (!empty($settings['sync'])) {
+            $remote = count(array_filter($snapshot, static fn($entry) => $entry['kind'] === 'file'));
+            $reply += syncCounts($remote, $site);
+        }
+        emit($reply);
+        exit;
+    }
     $spool = $root . '/' . $key;
     $entries = download($ftp, $entries, $spool);
     // Refuse to publish a mixed snapshot if the remote directory changed while reading it.
-    if ($snapshot !== inventory($ftp, $settings['selected'], $folder, $strip))
+    // For auto-selection also detect newly added top-level files, outside the old selection.
+    $freshRoot = $rootItems === null ? null : $ftp->list($folder);
+    if (($freshRoot !== null && defaultFtpSelection($freshRoot, $folder)[0] !== $settings['selected'])
+        || $snapshot !== inventory($ftp, $settings['selected'], $folder, $strip, $freshRoot))
         fail('FTP dosyaları aktarım sırasında değişti. Aynı seçimi yeniden deneyin.');
     stage($mode === 'zip' ? 'ZIP hazırlanıyor ve doğrulanıyor…' : 'Yerel site hazırlanıyor ve kopyalanıyor…');
     if ($mode === 'zip') makeZip($entries, $settings['target']);

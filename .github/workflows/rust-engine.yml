@@ -201,7 +201,7 @@ jobs:
       - name: Verify FTP transfer, ZIP and recovery
         run: |
           python3 -m venv "$RUNNER_TEMP/ftp-test"
-          "$RUNNER_TEMP/ftp-test/bin/pip" install pyftpdlib==2.1.0
+          "$RUNNER_TEMP/ftp-test/bin/pip" install pyftpdlib==2.1.0 pyopenssl==26.5.1
           "$RUNNER_TEMP/ftp-test/bin/python" tools/ftp-transfer-smoke.py
   publish:
     needs: [release-plan, windows, android-engine, android-app, ftp-transfer]

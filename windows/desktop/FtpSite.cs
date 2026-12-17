@@ -382,6 +382,12 @@ internal sealed class FtpSiteWindow : Form
                     result.Text = "FTP işlemi tamamlanamadı.";
                     if (MessageBox.Show(this, error.Message + "\n\nYeniden denendiğinde indirilen dosyalar kullanılabilir.",
                             "FTP", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) break;
+                    // A previous pause request must never accidentally cancel the retry.
+                    try { File.Delete(pauseMarker); } catch (IOException) {} catch (UnauthorizedAccessException) {}
+                    pauseMarker = Path.Combine(workspace, "pause-" + Guid.NewGuid().ToString("N"));
+                    input["pause"] = pauseMarker;
+                    pause.Enabled = true;
+                    result.Text = "FTP işlemi yeniden deneniyor…";
                 }
             }
         }
@@ -416,27 +422,45 @@ internal sealed class FtpSiteWindow : Form
         var serializer = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
         using (var process = Process.Start(start))
         {
-            var errors = process.StandardError.ReadToEndAsync();
-            using (var writer = new StreamWriter(process.StandardInput.BaseStream, new UTF8Encoding(false)))
-                writer.WriteLine(serializer.Serialize(input));
-            Dictionary<string, object> reply = null;
-            string line;
-            while ((line = process.StandardOutput.ReadLine()) != null)
+            try
             {
-                if (!line.StartsWith("{", StringComparison.Ordinal)) continue;
-                var message = serializer.Deserialize<Dictionary<string, object>>(line);
-                if (message.ContainsKey("status"))
+                var errors = process.StandardError.ReadToEndAsync();
+                using (var writer = new StreamWriter(process.StandardInput.BaseStream, new UTF8Encoding(false)))
+                    writer.WriteLine(serializer.Serialize(input));
+                Dictionary<string, object> reply = null;
+                string line;
+                var clock = Stopwatch.StartNew();
+                long lastUpdate = -150;
+                while ((line = process.StandardOutput.ReadLine()) != null)
                 {
-                    string status = (string)message["status"];
-                    progress(status);
+                    if (!line.StartsWith("{", StringComparison.Ordinal)) continue;
+                    var message = serializer.Deserialize<Dictionary<string, object>>(line);
+                    if (message.ContainsKey("status"))
+                    {
+                        long now = clock.ElapsedMilliseconds;
+                        if (now - lastUpdate >= 150)
+                        {
+                            lastUpdate = now;
+                            progress((string)message["status"]);
+                        }
+                    }
+                    else reply = message;
                 }
-                else reply = message;
+                process.WaitForExit();
+                errors.GetAwaiter().GetResult();
+                if (reply != null && reply.ContainsKey("error")) throw new IOException((string)reply["error"]);
+                if (reply == null || process.ExitCode != 0) throw new IOException("FTP istemcisi tamamlanamadı.");
+                return reply;
             }
-            process.WaitForExit();
-            errors.GetAwaiter().GetResult();
-            if (reply != null && reply.ContainsKey("error")) throw new IOException((string)reply["error"]);
-            if (reply == null || process.ExitCode != 0) throw new IOException("FTP istemcisi tamamlanamadı.");
-            return reply;
+            finally
+            {
+                // Disposing a Process doesn't terminate it if streaming/parsing failed.
+                try
+                {
+                    if (!process.HasExited) { process.Kill(); process.WaitForExit(5000); }
+                }
+                catch (InvalidOperationException) {} catch (System.ComponentModel.Win32Exception) {}
+            }
         }
     }
 

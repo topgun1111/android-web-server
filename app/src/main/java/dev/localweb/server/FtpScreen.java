@@ -18,6 +18,8 @@ import java.util.concurrent.ExecutorService;
 
 final class FtpScreen {
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
+    // Keep the pause control available if Android recreates the Activity during a transfer.
+    private static volatile File activePauseMarker;
     private final MainActivity activity;
     private final JSONObject settings = new JSONObject();
     private String folder = "/";
@@ -25,6 +27,25 @@ final class FtpScreen {
 
     FtpScreen(MainActivity activity) { this.activity = activity; }
     static File archive(Context context) { return new File(context.getFilesDir(), "ftp-ready.zip"); }
+    static boolean operationActive() { return activePauseMarker != null; }
+
+    static synchronized boolean pauseActiveOperation() throws IOException {
+        return pauseOperation(activePauseMarker);
+    }
+
+    private static synchronized boolean pauseOperation(File marker) throws IOException {
+        if (marker == null || marker != activePauseMarker) return false;
+        if (marker.createNewFile() || marker.isFile()) {
+            WebService.status = "FTP duraklatılıyor…";
+            return true;
+        }
+        return false;
+    }
+
+    private static synchronized void clearActiveOperation(File marker) {
+        if (activePauseMarker == marker) activePauseMarker = null;
+        marker.delete();
+    }
 
     void open() {
         JSONObject remembered = new JSONObject();
@@ -277,11 +298,14 @@ final class FtpScreen {
         File marker = new File(activity.getFilesDir(), markerName);
         try { data.put("pause", "/aws/" + markerName); }
         catch (JSONException error) { activity.endFtpOperation(); note("FTP isteği oluşturulamadı."); return; }
+        activePauseMarker = marker;
+        WebService.status = "FTP işlemi sürüyor…";
         AlertDialog waiting = new AlertDialog.Builder(activity).setTitle("FTP").setView(progress).setCancelable(false)
                 .setNegativeButton("Duraklat", null).show();
+        waiting.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         waiting.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(view -> {
             try {
-                if (marker.createNewFile() || marker.isFile()) {
+                if (pauseOperation(marker)) {
                     view.setEnabled(false);
                     progress.setText("Duraklatılıyor…");
                 }
@@ -290,10 +314,32 @@ final class FtpScreen {
         WORK.execute(() -> {
             JSONObject result = null;
             String failure = null;
-            try { result = execute(data, value -> activity.runOnUiThread(() -> progress.setText(value))); }
-            catch (Exception error) { failure = error.getMessage(); }
-            finally {
-                marker.delete();
+            String finalStatus = "FTP işlemi tamamlanamadı.";
+            try {
+                final long[] lastUpdate = {0};
+                result = execute(data, value -> {
+                    long now = android.os.SystemClock.elapsedRealtime();
+                    if (now - lastUpdate[0] < 150 || marker.isFile()) return;
+                    lastUpdate[0] = now;
+                    WebService.status = value;
+                    activity.runOnUiThread(() -> {
+                        if (!activity.isFinishing() && !activity.isDestroyed() && !marker.isFile())
+                            progress.setText(value);
+                    });
+                });
+                if (result.optBoolean("paused")) finalStatus = "FTP duraklatıldı. Aynı seçimi yeniden deneyerek devam edebilirsiniz.";
+                else if (result.has("review")) finalStatus = "FTP taraması tamamlandı.";
+                else if (result.has("conflicts")) finalStatus = "FTP karşılaştırması tamamlandı.";
+                else if (data.optString("mode").equals("list")) finalStatus = "FTP klasörü listelendi.";
+                else if (data.optString("mode").equals("zip")) finalStatus = "FTP ZIP yedeği hazır.";
+                else finalStatus = result.optInt("files") + " dosya kopyalandı, "
+                        + result.optInt("unchanged") + " değişmemiş dosya atlandı.";
+            } catch (Exception error) {
+                failure = error.getMessage();
+                finalStatus = "FTP hatası: " + (failure == null ? "İşlem tamamlanamadı." : failure);
+            } finally {
+                clearActiveOperation(marker);
+                WebService.status = finalStatus;
                 activity.endFtpOperation();
             }
             JSONObject reply = result;

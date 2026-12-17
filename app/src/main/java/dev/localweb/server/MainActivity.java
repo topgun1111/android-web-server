@@ -56,7 +56,9 @@ public final class MainActivity extends Activity {
             update.setEnabled(!busy);
             check.setEnabled(!busy);
             backups.setEnabled(!busy && !WebService.active);
-            ftpSite.setEnabled(!busy && !WebService.active);
+            boolean ftpActive = FtpScreen.operationActive();
+            updateText(ftpSite, ftpActive ? "FTP işlemini duraklat" : "FTP’den site al");
+            ftpSite.setEnabled(ftpActive || (!busy && !WebService.active));
             openSite.setEnabled(WebService.ready);
             handler.postDelayed(this, 500);
         }
@@ -146,7 +148,14 @@ public final class MainActivity extends Activity {
         add(pages[0], "Tanılama", view -> showDiagnostics());
         add(pages[0], "Arka planda çalışma", view -> showBackground());
         add(pages[2], "Site klasörünü seç", view -> showSiteLocation());
-        ftpSite = add(pages[2], "FTP’den site al", view -> new FtpScreen(this).open());
+        ftpSite = add(pages[2], "FTP’den site al", view -> {
+            if (FtpScreen.operationActive()) {
+                try { FtpScreen.pauseActiveOperation(); }
+                catch (java.io.IOException error) {
+                    Toast.makeText(this, "Duraklatma isteği gönderilemedi.", Toast.LENGTH_LONG).show();
+                }
+            } else if (!busy && !WebService.active) new FtpScreen(this).open();
+        });
         backups = add(pages[2], "Site yedeği", view -> showBackups());
         info(pages[2], "Site aktarımı ve geri yükleme için sunucuyu durdurun.");
         tunnelStatus = info(pages[1], TunnelManager.status);
