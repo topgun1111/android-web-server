@@ -154,6 +154,7 @@ final class FtpReader {
                 $size = isset($facts['size']) && ctype_digit($facts['size']) ? (int)$facts['size'] : null;
                 $modified = $facts['modify'] ?? '';
                 if (!preg_match('/^[0-9]{14}(?:\.[0-9]+)?$/D', $modified)) $modified = '';
+                elseif (str_contains($modified, '.')) $modified = rtrim(rtrim($modified, '0'), '.');
             } else {
                 if (!preg_match('/^([d-l-])[rwxstST-]{9}[+@.]?\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(\S+\s+\d+\s+[\d:]+)\s+(.+)$/D', $line, $m))
                     fail('FTP sunucusunun dosya listeleme biçimi desteklenmiyor.');
@@ -604,6 +605,38 @@ function syncCounts(int $remote, string $site): array {
         'totals' => 'Uzak kaynakta taranan dosya: ' . $remote . "\nYerel site klasöründeki dosya: " . ($local ?? 'Sayılamadı')];
 }
 
+// Directory timestamps, LIST display text and server listing order are not file revisions.
+function ftpSnapshotFacts(array $entries): array {
+    $facts = [];
+    foreach ($entries as $entry) {
+        $fact = [$entry['remote'], $entry['kind']];
+        if ($entry['kind'] === 'file') {
+            $modified = $entry['modified'];
+            if (str_contains($modified, '.')) $modified = rtrim(rtrim($modified, '0'), '.');
+            $fact[] = $entry['size'];
+            $fact[] = $modified;
+        }
+        $facts[$entry['local']] = $fact;
+    }
+    ksort($facts, SORT_STRING);
+    return $facts;
+}
+
+function ftpReviewFacts(array $entries, string $site): array {
+    $facts = [];
+    foreach ($entries as $entry) {
+        checkpoint();
+        $local = $site . '/' . $entry['local'];
+        if (is_link($local)) $state = ['link', readlink($local)];
+        elseif (is_file($local)) $state = ['file', hash_file('sha256', $local)];
+        elseif (is_dir($local)) $state = ['dir'];
+        else $state = [file_exists($local) ? 'other' : 'missing'];
+        $facts[$entry['local']] = $state;
+    }
+    ksort($facts, SORT_STRING);
+    return $facts;
+}
+
 function changeReview(array $paths, array $version, array $context, array $settings): ?array {
     if (empty($settings['scan']) && !isset($settings['review'])) return null;
     $review = hash('sha256', json_encode([$paths, $version, $context], JSON_THROW_ON_ERROR));
@@ -763,10 +796,21 @@ try {
             if ($entry['verify']) $verify++;
             $paths[] = reviewEntry($entry['remote'], $local, $entry);
         }
-        $review = changeReview($paths, $snapshot, [$site, $unchanged], $settings);
+        // The approval token must use stable facts rather than the human-readable report.
+        $review = null;
+        $refresh = false;
+        if (!empty($settings['scan']) || isset($settings['review'])) {
+            $reviewHash = hash('sha256', json_encode([
+                ftpSnapshotFacts($snapshot), ftpReviewFacts($entries, $site), $site
+            ], JSON_THROW_ON_ERROR));
+            $refresh = isset($settings['review']) && !hash_equals($reviewHash, $settings['review']);
+            if (!empty($settings['scan']) || $refresh)
+                $review = ['review' => $reviewHash, 'changed' => count($paths), 'refreshed' => $refresh];
+        }
         if ($review !== null) {
             $review['summary'] = (count($paths) - $verify) . " yeni veya farklı boyutlu öğe · $verify içerik doğrulaması · $unchanged aynı dosya\n\n"
                 . implode("\n\n", $paths);
+            if ($refresh) $review['summary'] = "Kaynak veya yerel karşılaştırma değişti. Güncel listeyi kontrol edin.\n\n" . $review['summary'];
             if (!empty($settings['sync']) && !$paths) {
                 $remote = count(array_filter($snapshot, static fn($entry) => $entry['kind'] === 'file'));
                 $review['summary'] .= "\n" . syncCounts($remote, $site)['totals'];
@@ -792,8 +836,12 @@ try {
     // For auto-selection also detect newly added top-level files, outside the old selection.
     stage('Uzak dosya listesi yeniden doğrulanıyor…');
     $freshRoot = $rootItems === null ? null : $ftp->list($folder);
-    if (($freshRoot !== null && defaultFtpSelection($freshRoot, $folder)[0] !== $settings['selected'])
-        || $snapshot !== inventory($ftp, $settings['selected'], $folder, $strip, $freshRoot))
+    $freshSelection = $freshRoot === null ? $settings['selected'] : defaultFtpSelection($freshRoot, $folder)[0];
+    $oldSelection = $settings['selected'];
+    sort($freshSelection, SORT_STRING);
+    sort($oldSelection, SORT_STRING);
+    if ($freshSelection !== $oldSelection
+        || ftpSnapshotFacts($snapshot) !== ftpSnapshotFacts(inventory($ftp, $settings['selected'], $folder, $strip, $freshRoot)))
         fail('FTP dosyaları aktarım sırasında değişti. Aynı seçimi yeniden deneyin.');
     stage($mode === 'zip' ? 'ZIP hazırlanıyor ve doğrulanıyor…' : 'Yerel site hazırlanıyor ve kopyalanıyor…');
     if ($mode === 'zip') makeZip($entries, $settings['target']);
@@ -834,3 +882,4 @@ try {
     emit(['error' => $error instanceof RuntimeException ? $error->getMessage() : 'FTP işlemi tamamlanamadı. Ayarları ve boş disk alanını kontrol edin.']);
     exit(1);
 }
+

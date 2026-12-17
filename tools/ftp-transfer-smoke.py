@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as directory:
     offsets = []
     downloads = []
     listings = []
-    faults = {"list": 0, "retrieve": 0, "legacy": False}
+    faults = {"list": 0, "retrieve": 0, "legacy": False, "touch_dir": False}
 
     class Handler(FTPHandler):
         authorizer = auth
@@ -59,6 +59,10 @@ with tempfile.TemporaryDirectory() as directory:
                 faults["retrieve"] -= 1
                 self.respond("426 Temporary data connection failure.")
                 return
+            if faults["touch_dir"]:
+                faults["touch_dir"] = False
+                directory_time = (htdocs / "nested").stat().st_mtime + 120
+                os.utime(htdocs / "nested", (directory_time, directory_time))
             return super().ftp_RETR(file)
 
         def ftp_REST(self, position):
@@ -106,8 +110,9 @@ with tempfile.TemporaryDirectory() as directory:
         assert any(spool.glob("*.part"))
         pause.unlink()
         faults["retrieve"] = 1
+        faults["touch_dir"] = True
         assert run("zip", target=str(archive), pause=str(pause))["ok"]
-        assert faults["retrieve"] == 0
+        assert faults["retrieve"] == 0 and not faults["touch_dir"]
         assert prefix in offsets, offsets
         assert any("DEVAM:" in line and "index.php" in line and "8192" in line for line in activity), activity
         assert any("TEKRAR:" in line for line in activity), activity
@@ -159,6 +164,9 @@ with tempfile.TemporaryDirectory() as directory:
         assert (site / "index.php").read_bytes() == sample
         preserved_time = 1700000000
         os.utime(site / "keep.txt", (preserved_time, preserved_time))
+        # Directory metadata can change even when all remote file contents are identical.
+        directory_time = (htdocs / "nested").stat().st_mtime + 120
+        os.utime(htdocs / "nested", (directory_time, directory_time))
         receipt = run("copy", target=str(site), changes=True, conflict="replace",
                       review=preview["review"], sync=True, selected=[])
         assert receipt["unchanged"] == 2 and receipt["files"] == 1, receipt
@@ -190,6 +198,35 @@ with tempfile.TemporaryDirectory() as directory:
         no_changes = run("copy", target=str(external), changes=True, sync=True, selected=[], scan=True)
         assert "Uzak kaynakta taranan dosya: 3" in no_changes["summary"], no_changes
         assert "Yerel site klasöründeki dosya: 3" in no_changes["summary"], no_changes
+
+        # A genuine remote revision must produce a fresh review, not retry the stale token.
+        pending = run("copy", target=str(external), changes=True, sync=True, scan=True, selected=[])
+        new_file = htdocs / "new.txt"
+        new_file.write_text("new remote content")
+        downloads.clear()
+        refreshed = run("copy", target=str(external), changes=True, sync=True, selected=[],
+                        conflict="replace", review=pending["review"])
+        assert refreshed["refreshed"] and refreshed["review"] != pending["review"], refreshed
+        assert downloads == [] and not (external / "new.txt").exists(), downloads
+        applied = run("copy", target=str(external), changes=True, sync=True, selected=[],
+                      conflict="replace", review=refreshed["review"])
+        assert applied["files"] == 1 and (external / "new.txt").read_text() == "new remote content", applied
+        new_file.unlink()
+        (external / "new.txt").unlink()
+
+        # A pending local file edited in place (same length) also invalidates approval.
+        local_index = external / "index.php"
+        local_index.write_bytes(b"a" * len(sample))
+        local_pending = run("copy", target=str(external), changes=True, sync=True, scan=True, selected=[])
+        local_index.write_bytes(b"b" * len(sample))
+        downloads.clear()
+        local_review = run("copy", target=str(external), changes=True, sync=True, selected=[],
+                           conflict="replace", review=local_pending["review"])
+        assert local_review["refreshed"] and downloads == [], local_review
+        assert local_index.read_bytes() == b"b" * len(sample)
+        local_result = run("copy", target=str(external), changes=True, sync=True, selected=[],
+                           conflict="replace", review=local_review["review"])
+        assert local_result["files"] == 1 and local_index.read_bytes() == replacement, local_result
 
         # An empty remote folder is a valid no-op, not an error or a request
         # to erase local-only files.
@@ -265,3 +302,4 @@ $sha = str_repeat('a', 40);
 if (array_keys($files) !== ['index.php'] || array_values($skipped) !== ['linked.php', 'vendor/pkg']) exit(1);
 '''
 subprocess.run(["php", "-r", tree_test], check=True, timeout=15)
+

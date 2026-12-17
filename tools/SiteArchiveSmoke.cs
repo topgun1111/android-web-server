@@ -15,6 +15,15 @@ internal static class SiteArchiveSmoke
             {
                 Assert(!ftp.ShowInTaskbar && !ftp.MinimizeBox,
                     "Owned FTP dialog must not create an independent taskbar entry or become stranded minimized.");
+                var terminal = System.Linq.Enumerable.Single(
+                    System.Linq.Enumerable.OfType<System.Windows.Forms.RichTextBox>(ftp.Controls));
+                var fileList = System.Linq.Enumerable.Single(
+                    System.Linq.Enumerable.OfType<System.Windows.Forms.CheckedListBox>(ftp.Controls));
+                ftp.ClientSize = new System.Drawing.Size(1440, 850);
+                Assert(terminal.Left >= fileList.Right && terminal.Height > fileList.Height,
+                    "Wide FTP layout must put the terminal to the right of the file list.");
+                ftp.ClientSize = new System.Drawing.Size(705, 758);
+                Assert(terminal.Top > fileList.Bottom, "Normal FTP layout must put the terminal below the file list.");
             }
             Console.WriteLine("FTP dialog taskbar configuration passed.");
             var incoming = Path.Combine(root, "incoming.zip");
@@ -85,3 +94,4 @@ internal static class SiteArchiveSmoke
         if (!condition) throw new InvalidOperationException(message);
     }
 }
+

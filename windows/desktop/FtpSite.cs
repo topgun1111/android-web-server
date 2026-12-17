@@ -54,6 +54,9 @@ internal sealed class FtpSiteWindow : Form
     private readonly Button copyLog = new Button { Text = "Günlüğü kopyala" };
     private readonly Button expandLog = new Button { Text = "Günlüğü büyüt" };
     private Form logWindow;
+    private readonly Dictionary<Control, Rectangle> layoutBounds = new Dictionary<Control, Rectangle>();
+    private readonly Dictionary<Control, AnchorStyles> layoutAnchors = new Dictionary<Control, AnchorStyles>();
+    private Size layoutSize;
     private RichTextBox expandedTerminal;
     private bool logTruncated;
     private bool pauseRequested;
@@ -185,6 +188,16 @@ internal sealed class FtpSiteWindow : Form
         Controls.AddRange(new Control[] { tls, items, result, activityBar, pause, resume, changesOnly, targetLabel, logTitle, terminal, copyLog, expandLog });
         progressTimer.Tick += delegate { FlushProgress(); };
         FormClosed += delegate { progressTimer.Stop(); progressTimer.Dispose(); };
+        // Keep the same live terminal; put it beside the FTP controls on wide windows.
+        layoutSize = ClientSize;
+        foreach (Control control in Controls)
+        {
+            layoutBounds.Add(control, control.Bounds);
+            layoutAnchors.Add(control, control.Anchor);
+            control.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+        }
+        ClientSizeChanged += delegate { ArrangeFtpLayout(); };
+        ArrangeFtpLayout();
         // Fit a smaller screen by giving up file-list height, not log space.
         int availableHeight = Screen.FromPoint(Cursor.Position).WorkingArea.Height - 42;
         if (Height > availableHeight) Height = Math.Max(MinimumSize.Height, availableHeight);
@@ -202,6 +215,50 @@ internal sealed class FtpSiteWindow : Form
             }
         } catch (Exception) { result.Text = "Kayıtlı FTP bilgileri okunamadı."; }
         FormClosing += delegate(object sender, FormClosingEventArgs args) { args.Cancel = busy; };
+    }
+
+    private void ArrangeFtpLayout()
+    {
+        if (layoutBounds.Count == 0) return;
+        bool side = ClientSize.Width >= layoutSize.Width + 310;
+        int leftWidth = side ? Math.Max(layoutSize.Width, ClientSize.Width * 48 / 100) : ClientSize.Width;
+        int leftExtraHeight = side ? layoutSize.Height - layoutBounds[logTitle].Top - 18 : 0;
+        SuspendLayout();
+        try
+        {
+            foreach (var pair in layoutBounds)
+            {
+                var control = pair.Key;
+                if (side && (control == logTitle || control == copyLog || control == expandLog || control == terminal))
+                    continue;
+                Rectangle bounds = pair.Value;
+                var anchor = layoutAnchors[control];
+                int dx = leftWidth - layoutSize.Width;
+                int dy = ClientSize.Height - layoutSize.Height + leftExtraHeight;
+                if ((anchor & AnchorStyles.Right) != 0)
+                {
+                    if ((anchor & AnchorStyles.Left) != 0) bounds.Width += dx;
+                    else bounds.X += dx;
+                }
+                if ((anchor & AnchorStyles.Bottom) != 0)
+                {
+                    if ((anchor & AnchorStyles.Top) != 0) bounds.Height += dy;
+                    else bounds.Y += dy;
+                }
+                control.Bounds = bounds;
+            }
+            if (side)
+            {
+                int x = leftWidth + 8;
+                int width = ClientSize.Width - x - 18;
+                logTitle.SetBounds(x, 18, width, 24);
+                int buttonWidth = Math.Min(146, (width - 8) / 2);
+                copyLog.SetBounds(x, 46, buttonWidth, 28);
+                expandLog.SetBounds(x + buttonWidth + 8, 46, buttonWidth, 28);
+                terminal.SetBounds(x, 82, width, Math.Max(80, ClientSize.Height - 100));
+            }
+        }
+        finally { ResumeLayout(false); }
     }
 
     private void AddField(string caption, Control field, int x, int y, int width)
@@ -325,7 +382,8 @@ internal sealed class FtpSiteWindow : Form
             {
                 BeginInvoke((Action)(async () => {
                     bool pending = Convert.ToInt32(reply["changed"]) > 0;
-                    bool approved = ShowReview(this, "FTP karşılaştırması", (string)reply["summary"], pending);
+                    bool approved = ShowReview(this, reply.ContainsKey("refreshed") && Convert.ToBoolean(reply["refreshed"])
+                        ? "FTP güncel karşılaştırması" : "FTP karşılaştırması", (string)reply["summary"], pending);
                     if (!pending || !approved) { result.Text = "FTP taraması tamamlandı."; Log(result.Text); return; }
                     Log("FTP değişiklikleri onaylandı.");
                     input["scan"] = false;
@@ -635,3 +693,4 @@ internal sealed class FtpSiteWindow : Form
 
     private static string Q(string text) { return "\"" + text + "\""; }
 }
+
