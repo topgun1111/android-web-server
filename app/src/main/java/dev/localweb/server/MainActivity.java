@@ -19,6 +19,9 @@ public final class MainActivity extends Activity {
     private static final int IMPORT = 7, ALLOW_INSTALL = 8, BACKUP = 9, RESTORE = 10, FTP_EXPORT = 11, LOCAL_FOLDER = 12, ALL_FILES = 13;
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private static volatile boolean busy;
+    private static volatile Object pendingUpdate;
+    private AlertDialog updateDialog;
+    private boolean resumed;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView status, localAddress, tunnelStatus, publicAddress;
     private Button tunnelToggle, tunnelConfig, tunnelCopy, tunnelOpen, tunnelTest;
@@ -54,6 +57,7 @@ public final class MainActivity extends Activity {
             importSite.setEnabled(!busy && !WebService.active);
             pullSite.setEnabled(!busy && !WebService.active);
             update.setEnabled(!busy);
+            if (resumed && !busy) showPendingUpdate();
             check.setEnabled(!busy);
             backups.setEnabled(!busy && !WebService.active);
             boolean ftpActive = FtpScreen.operationActive();
@@ -126,19 +130,7 @@ public final class MainActivity extends Activity {
             String page = new File(RuntimeFiles.site(this), "portal.php").isFile() ? "/portal.php" : "/";
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:" + WebService.port + page)));
         });
-        update = add(pages[3], "Güncelle", view -> runTask("Güncellemeler kontrol ediliyor…", () -> {
-            File apk = Updates.download(this);
-            if (apk == null) WebService.status = "Uygulama güncel.";
-            else runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                new AlertDialog.Builder(this)
-                        .setTitle("İndirme başarılı")
-                        .setMessage("Güncelleme indirildi ve doğrulandı. Yüklemek için Kur’a dokunun.")
-                        .setPositiveButton("Kur", (dialog, which) -> requestInstall(apk))
-                        .setNegativeButton("Sonra", null)
-                        .show();
-            });
-        }));
+        update = add(pages[3], "Güncelle", view -> checkUpdates());
         check = add(pages[0], "Bağlantıyı test et", view -> runTask("Bağlantı testi çalışıyor…", () -> {
             ConnectionCheck.run(this);
             WebService.status = "Bağlantı testi tamamlandı.";
@@ -645,6 +637,61 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void checkUpdates() {
+        runTask("Güncellemeler kontrol ediliyor…", () -> {
+            try {
+                recordUpdate(Updates.download(this, message -> WebService.status = message));
+            } catch (Updates.FullRequired consent) {
+                WebService.status = consent.getMessage();
+                pendingUpdate = consent;
+            }
+        });
+    }
+
+    private void recordUpdate(Updates.Download result) {
+        if (result == null) { WebService.status = "Uygulama güncel."; return; }
+        WebService.status = "Güncelleme doğrulandı.";
+        pendingUpdate = result;
+    }
+
+    private void clearUpdate() {
+        pendingUpdate = null;
+        updateDialog = null;
+    }
+
+    // Results survive a fold/unfold configuration change while the worker is active.
+    // The new activity presents the same pending dialog rather than losing consent or download state.
+    private void showPendingUpdate() {
+        Object pending = pendingUpdate;
+        if (pending == null || updateDialog != null || isFinishing() || isDestroyed()) return;
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this);
+        if (pending instanceof Updates.FullRequired) {
+            Updates.FullRequired consent = (Updates.FullRequired) pending;
+            dialog.setTitle("Parça güncelleme kullanılamıyor")
+                    .setMessage(consent.getMessage() + "\n" + consent.tag() + " tam APK: " +
+                            Updates.mb(consent.size()) + ". Tam APK yalnızca onayınızla indirilecek.")
+                    .setPositiveButton("Tam APK indir", (d, which) -> {
+                        clearUpdate();
+                        runTask("Tam APK indiriliyor…", () -> recordUpdate(Updates.downloadFull(
+                                this, consent, message -> WebService.status = message)));
+                    })
+                    .setNeutralButton("Yeniden dene", (d, which) -> { clearUpdate(); checkUpdates(); })
+                    .setNegativeButton("Sonra", (d, which) -> clearUpdate());
+        } else if (pending instanceof Updates.Download) {
+            Updates.Download result = (Updates.Download) pending;
+            String detail = result.partial
+                    ? "Parça güncelleme: " + Updates.mb(result.transferred) +
+                            "\nKurulum APK’sı: " + Updates.mb(result.apk.length())
+                    : "Tam APK: " + Updates.mb(result.transferred);
+            dialog.setTitle("İndirme başarılı")
+                    .setMessage(detail + "\nAPK doğrulandı. Yüklemek için Kur’a dokunun.")
+                    .setPositiveButton("Kur", (d, which) -> { clearUpdate(); requestInstall(result.apk); })
+                    .setNegativeButton("Sonra", (d, which) -> clearUpdate());
+        } else { clearUpdate(); return; }
+        updateDialog = dialog.setOnCancelListener(d -> clearUpdate()).create();
+        updateDialog.show();
+    }
+
     private void requestInstall(File apk) {
         if (!getPackageManager().canRequestPackageInstalls()) {
             startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -674,8 +721,21 @@ public final class MainActivity extends Activity {
         });
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+
     @Override protected void onDestroy() {
         handler.removeCallbacks(refresh);
+        if (updateDialog != null) updateDialog.dismiss();
+        updateDialog = null;
         super.onDestroy();
     }
 }
+

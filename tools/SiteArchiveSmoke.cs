@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.IO.Compression;
+using System.Collections.Generic;
+using System.Security.Cryptography;
 
 internal static class SiteArchiveSmoke
 {
@@ -11,6 +13,7 @@ internal static class SiteArchiveSmoke
         try
         {
             VerifyFtpDialog(root);
+            TestPartialRuntime(root);
             var incoming = Path.Combine(root, "incoming.zip");
             var malicious = Path.Combine(root, "invalid.zip");
             var backup = Path.Combine(root, "backup.zip");
@@ -101,6 +104,42 @@ internal static class SiteArchiveSmoke
         Console.WriteLine("FTP dialog taskbar and layout configuration passed.");
     }
 
+    private static void TestPartialRuntime(string root)
+    {
+        var package = Path.Combine(root, "partial-runtime");
+        Directory.CreateDirectory(Path.Combine(package, "php"));
+        var php = Path.Combine(package, "php", "php.exe");
+        var cloudflared = Path.Combine(package, "cloudflared.exe");
+        File.WriteAllText(php, "runtime1");
+        File.WriteAllText(cloudflared, "tunnel");
+        var files = new List<ServerWindow.RuntimeFile> {
+            RuntimeFixture(package, "php/php.exe"), RuntimeFixture(package, "cloudflared.exe")
+        };
+        var manifest = new ServerWindow.RuntimeManifest { schema = 1, files = files };
+        Assert(ServerWindow.RuntimeMatches(package, manifest), "Identical runtime should allow partial update.");
+        File.WriteAllText(php, "runtime2"); // Same size, different hash.
+        Assert(!ServerWindow.RuntimeMatches(package, manifest), "Changed runtime accepted.");
+        File.WriteAllText(php, "runtime1");
+        files.Add(new ServerWindow.RuntimeFile { path = "php/../cloudflared.exe", size = 6,
+            sha256 = files[1].sha256 });
+        Assert(!ServerWindow.RuntimeMatches(package, manifest), "Manifest traversal accepted.");
+        files.RemoveAt(files.Count - 1);
+        files.Add(files[0]);
+        Assert(!ServerWindow.RuntimeMatches(package, manifest), "Duplicate runtime manifest path accepted.");
+        files.RemoveAt(files.Count - 1);
+        File.Delete(cloudflared);
+        Assert(!ServerWindow.RuntimeMatches(package, manifest), "Missing runtime accepted.");
+        Console.WriteLine("Windows partial update runtime compatibility tests passed.");
+    }
+
+    private static ServerWindow.RuntimeFile RuntimeFixture(string package, string relative)
+    {
+        var file = Path.Combine(package, relative.Replace('/', Path.DirectorySeparatorChar));
+        using (var sha = SHA256.Create())
+            return new ServerWindow.RuntimeFile { path = relative, size = new FileInfo(file).Length,
+                sha256 = BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(file))).Replace("-", "") };
+    }
+
     private static void WriteZip(string path, params string[] names)
     {
         using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
@@ -114,4 +153,5 @@ internal static class SiteArchiveSmoke
         if (!condition) throw new InvalidOperationException(message);
     }
 }
+
 

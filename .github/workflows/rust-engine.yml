@@ -31,7 +31,7 @@ jobs:
             jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' <<<"$existing"
           else
             gh release create "$tag" --draft --latest=false --target "$GITHUB_SHA" --title "Rust Web Server $version" \
-              --notes 'Rust Android installs alongside Legacy. Windows Setup updates the existing Rust installation in place.'
+              --notes 'Rust Android installs alongside Legacy. Android delta patches are available for compatible recent APKs. Windows partial Setup retains matching runtimes; full Setup remains available.'
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -41,7 +41,7 @@ jobs:
     permissions:
       contents: write
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: shivammathur/setup-php@v2
@@ -99,7 +99,24 @@ jobs:
           $installedVersion = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $destination 'Rust Web Server.exe')).Version
           if ($installedVersion.ToString(3) -ne $env:RELEASE_VERSION) { throw "Unexpected installed version: $installedVersion" }
           ./tools/smoke-windows-desktop.ps1 -PackageDirectory $destination
-          gh release upload $env:RELEASE_TAG $installer (Join-Path $env:RUNNER_TEMP 'web-server-windows.zip') --clobber
+          # LanSuite-style partial setup retains identical PHP and tunnel runtimes.
+          ./tools/generate-windows-partial.ps1 -PackageDirectory $portable -OutputDirectory $env:RUNNER_TEMP
+          & $iscc "/DVersion=$env:RELEASE_VERSION" "/DPackageDir=$portable" "/DOutputDir=$env:RUNNER_TEMP" /DPartialUpdate windows/installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $partial = Join-Path $env:RUNNER_TEMP 'rust-web-server-windows-x64-partial-update.exe'
+          $manifest = Join-Path $env:RUNNER_TEMP 'windows-partial.json'
+          if ((Get-Item -LiteralPath $partial).Length -ge (Get-Item -LiteralPath $installer).Length) {
+            throw "Partial installer is not smaller than full setup"
+          }
+          $runtime = @(Get-ChildItem -LiteralPath (Join-Path $destination 'php') -File -Recurse -Force)
+          $runtime += Get-Item -LiteralPath (Join-Path $destination 'cloudflared.exe')
+          $before = $runtime | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash + ':' + (Get-Item -LiteralPath $_.FullName).LastWriteTimeUtc.Ticks }
+          $process = Start-Process -FilePath $partial -ArgumentList $installArguments -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "Partial Setup failed: $($process.ExitCode)" }
+          $after = $runtime | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash + ':' + (Get-Item -LiteralPath $_.FullName).LastWriteTimeUtc.Ticks }
+          if (Compare-Object $before $after -SyncWindow 0) { throw "Partial Setup modified existing runtime files" }
+          ./tools/smoke-windows-desktop.ps1 -PackageDirectory $destination
+          gh release upload $env:RELEASE_TAG $installer (Join-Path $env:RUNNER_TEMP 'web-server-windows.zip') $partial $manifest --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   android-engine:
@@ -116,7 +133,7 @@ jobs:
     permissions:
       contents: write
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -187,8 +204,35 @@ jobs:
           "$build_tools" verify rust-web-server.apk
           "$(dirname "$build_tools")/aapt" dump badging rust-web-server.apk > "$RUNNER_TEMP/rust-badging.txt"
           grep -F "package: name='dev.localweb.server.rust'" "$RUNNER_TEMP/rust-badging.txt"
-          python3 tools/delta.py rust-web-server.apk "$VERSION_CODE"
-          gh release upload "$RELEASE_TAG" rust-web-server.apk update.json --clobber
+          # Use the recent stable Rust releases only, newest version first.
+          # Verify every downloaded base against GitHub's asset digest.
+          mkdir -p "$RUNNER_TEMP/apk-bases"
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          jq -r --arg tag "$RELEASE_TAG" '
+            [.[] | select(.draft == false and .prerelease == false)
+              | select(.tag_name | test("^rust-v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+              | select(.tag_name != $tag)
+              | {tag: .tag_name, version: (.tag_name[6:] | split(".") | map(tonumber)),
+                 asset: (.assets[] | select(.name == "rust-web-server.apk" and
+                   (.digest // "" | test("^sha256:[0-9a-fA-F]{64}$"))))}]
+            | sort_by(.version) | reverse | .[:5][] | [.tag, .asset.digest] | @tsv
+          ' "$RUNNER_TEMP/releases.json" > "$RUNNER_TEMP/apk-bases.tsv"
+          base_args=()
+          while IFS=$'\t' read -r tag digest; do
+            base="$RUNNER_TEMP/apk-bases/$tag.apk"
+            if gh release download "$tag" --pattern rust-web-server.apk --output "$base" &&
+               printf '%s  %s\n' "${digest#sha256:}" "$base" | sha256sum -c - ; then
+              base_args+=(--base "$base")
+            else
+              echo "::warning::Skipping unavailable or invalid APK base $tag"
+            fi
+          done < "$RUNNER_TEMP/apk-bases.tsv"
+          python3 tools/delta.py --self-test
+          python3 tools/delta.py rust-web-server.apk "$VERSION_CODE" "${base_args[@]}"
+          shopt -s nullglob
+          patches=(update-*.delta.gz)
+          if [[ -f update.delta.gz ]]; then patches+=(update.delta.gz); fi
+          gh release upload "$RELEASE_TAG" rust-web-server.apk update.json "${patches[@]}" --clobber
 
   ftp-transfer:
     runs-on: ubuntu-latest

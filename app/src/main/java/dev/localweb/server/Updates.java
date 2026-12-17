@@ -1,93 +1,310 @@
 package dev.localweb.server;
 
 import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.os.Build;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.*;
 import java.net.URL;
 import java.net.HttpURLConnection;
 import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Locale;
 import java.util.zip.GZIPInputStream;
 
 final class Updates {
     private static final String REPOSITORY = "topgun1111/android-web-server";
     private static final String RELEASES = "https://api.github.com/repos/" + REPOSITORY + "/releases?per_page=30";
+    private static final String APK = "rust-web-server.apk";
+    private static final long MAX_APK = 250_000_000L;
 
-    static File download(Context context) throws Exception {
-        String tag = findRustRelease();
-        if (tag == null) return null;
-        String assets = "https://github.com/" + REPOSITORY + "/releases/download/" + tag + "/";
-        JSONObject manifest;
-        try (InputStream in = open(assets + "update.json"); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            RuntimeFiles.copy(in, out);
-            manifest = new JSONObject(out.toString("UTF-8"));
+    interface Progress { void report(String message); }
+
+    static final class Download {
+        final File apk;
+        final long transferred;
+        final boolean partial;
+        Download(File apk, long transferred, boolean partial) {
+            this.apk = apk; this.transferred = transferred; this.partial = partial;
         }
-        long current = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionCode;
-        if (manifest.getLong("versionCode") <= current) return null;
-        File dir = new File(context.getCacheDir(), "updates");
-        dir.mkdirs();
-        File output = new File(dir, "update.apk");
-        File installed = new File(context.getApplicationInfo().sourceDir);
-        String targetHash = manifest.getString("sha256");
-        JSONObject patch = manifest.optJSONObject("patch");
-        if (patch != null && patch.getString("baseSha256").equals(hash(installed))) {
-            try (InputStream in = open(assets + "update.delta.gz")) {
-                apply(installed, in, output, manifest.getLong("size"));
-                if (hash(output).equals(targetHash)) return verifyPackage(context, output);
-            } catch (IOException ignored) {
-                // A full APK remains available if the matching delta cannot be applied.
-            }
-        }
-        try (InputStream in = open(assets + "rust-web-server.apk");
-             OutputStream out = new FileOutputStream(output)) {
-            RuntimeFiles.copy(in, out);
-        }
-        if (!hash(output).equals(targetHash)) {
-            output.delete();
-            throw new IOException("Güncelleme doğrulanamadı.");
-        }
-        return verifyPackage(context, output);
     }
 
-    private static File verifyPackage(Context context, File apk) throws IOException {
-        android.content.pm.PackageInfo info =
-                context.getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
-        if (info == null || !context.getPackageName().equals(info.packageName)) {
-            apk.delete();
-            throw new IOException("APK bu Rust sürümüyle eşleşmiyor.");
-        }
-        return apk;
+    /** Holds the exact release the user may explicitly consent to downloading in full. */
+    static final class FullRequired extends IOException {
+        private final Plan plan;
+        FullRequired(Plan plan, String reason) { super(reason); this.plan = plan; }
+        long size() { return plan.size; }
+        String tag() { return plan.tag; }
     }
 
-    private static String findRustRelease() throws Exception {
-        try (InputStream in = open(RELEASES); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            RuntimeFiles.copy(in, out);
-            JSONArray releases = new JSONArray(out.toString("UTF-8"));
-            for (int i = 0; i < releases.length(); i++) {
-                JSONObject release = releases.getJSONObject(i);
-                String tag = release.optString("tag_name");
-                if (release.optBoolean("draft") || release.optBoolean("prerelease")
-                        || !tag.matches("rust-v[0-9]+\\.[0-9]+\\.[0-9]+")) continue;
-                JSONArray assets = release.getJSONArray("assets");
-                boolean hasApk = false;
-                boolean hasManifest = false;
-                for (int j = 0; j < assets.length(); j++) {
-                    String name = assets.getJSONObject(j).optString("name");
-                    hasApk |= name.equals("rust-web-server.apk");
-                    hasManifest |= name.equals("update.json");
-                }
-                if (hasApk && hasManifest) return tag;
+    private static final class Plan {
+        final String tag, hash, assets;
+        final long size, version;
+        final JSONArray releaseAssets;
+        final JSONObject manifest;
+        Plan(JSONObject release, JSONObject manifest) throws Exception {
+            tag = release.getString("tag_name");
+            assets = "https://github.com/" + REPOSITORY + "/releases/download/" + tag + "/";
+            hash = manifest.getString("sha256");
+            size = manifest.getLong("size");
+            version = manifest.getLong("versionCode");
+            this.manifest = manifest;
+            releaseAssets = release.getJSONArray("assets");
+            JSONObject apk = asset(APK);
+            if (!validHash(hash) || size < 1 || size > MAX_APK || version < 1 ||
+                    apk == null || apk.optLong("size") != size || !hash.equals(assetDigest(apk)))
+                throw new IOException("Güncelleme bilgileri geçersiz.");
+        }
+        JSONObject asset(String name) throws Exception {
+            for (int i = 0; i < releaseAssets.length(); i++) {
+                JSONObject item = releaseAssets.getJSONObject(i);
+                if (name.equals(item.optString("name"))) return item;
             }
             return null;
         }
     }
 
-    private static InputStream open(String url) throws IOException {
+    private static final class Patch {
+        final String name, hash;
+        final long size;
+        Patch(String name, String hash, long size) {
+            this.name = name; this.hash = hash; this.size = size;
+        }
+    }
+
+    private static boolean validHash(String hash) {
+        return hash != null && hash.matches("[0-9a-f]{64}");
+    }
+
+    private static String assetDigest(JSONObject asset) {
+        String digest = asset.optString("digest", "");
+        return digest.startsWith("sha256:") && validHash(digest.substring(7)) ? digest.substring(7) : "";
+    }
+
+    private static Patch choosePatch(Plan plan, String baseHash) throws Exception {
+        Patch selected = null;
+        JSONArray patches = plan.manifest.optJSONArray("patches");
+        if (patches != null) for (int i = 0; i < patches.length(); i++) {
+            JSONObject item = patches.optJSONObject(i);
+            if (item == null || !baseHash.equals(item.optString("baseSha256"))) continue;
+            String name = item.optString("name"), hash = item.optString("sha256");
+            long size = item.optLong("size");
+            if (!name.equals("update-" + baseHash + "-" + plan.hash + ".delta.gz") || !validHash(hash) ||
+                    size <= 0 || size >= plan.size) continue;
+            JSONObject asset = plan.asset(name);
+            if (asset == null || asset.optLong("size") != size || !hash.equals(assetDigest(asset))) continue;
+            if (selected == null || size < selected.size) selected = new Patch(name, hash, size);
+        }
+        // Existing releases used a single update.delta.gz without a patch hash/size in update.json.
+        // The GitHub asset size/digest and final APK SHA-256 still protect reconstruction.
+        JSONObject legacy = plan.manifest.optJSONObject("patch");
+        if (legacy != null && baseHash.equals(legacy.optString("baseSha256"))) {
+            JSONObject asset = plan.asset("update.delta.gz");
+            if (asset != null) {
+                long size = asset.optLong("size");
+                if (size > 0 && size < plan.size && (selected == null || size < selected.size))
+                    selected = new Patch("update.delta.gz", assetDigest(asset), size);
+            }
+        }
+        return selected;
+    }
+
+    static Download download(Context context, Progress progress) throws Exception {
+        JSONObject release = findRustRelease();
+        if (release == null) return null;
+        String tag = release.getString("tag_name");
+        String assets = "https://github.com/" + REPOSITORY + "/releases/download/" + tag + "/";
+        JSONObject manifestAsset = null;
+        JSONArray releaseAssets = release.getJSONArray("assets");
+        for (int i = 0; i < releaseAssets.length(); i++) {
+            JSONObject item = releaseAssets.getJSONObject(i);
+            if ("update.json".equals(item.optString("name"))) manifestAsset = item;
+        }
+        if (manifestAsset == null) throw new IOException("Güncelleme bildirimi yok.");
+        byte[] bytes = readBytes(assets + "update.json", 256 * 1024);
+        if (bytes.length != manifestAsset.optLong("size") || !hex(MessageDigest.getInstance("SHA-256")
+                .digest(bytes)).equals(assetDigest(manifestAsset))) throw new IOException("Güncelleme bildirimi doğrulanamadı.");
+        Plan plan = new Plan(release, new JSONObject(new String(bytes, "UTF-8")));
+        if (plan.version <= installedVersion(context)) return null;
+
+        File dir = updateDir(context);
+        File output = new File(dir, "update.apk");
+        File rebuilt = new File(dir, "update-rebuild.apk");
+        output.delete(); rebuilt.delete();
+        File installed = new File(context.getApplicationInfo().sourceDir);
+        try {
+            progress.report("Kurulu APK doğrulanıyor…");
+            Patch patch = choosePatch(plan, hash(installed));
+            if (patch == null) throw new FullRequired(plan, "Kurulu APK için uygun parça güncelleme yok.");
+            File payload = fetch(plan.assets + patch.name, patch.size, patch.hash, dir, "Parça güncelleme", progress);
+            try {
+                progress.report("APK yeniden oluşturuluyor…");
+                try (InputStream in = new FileInputStream(payload)) {
+                    apply(installed, in, rebuilt, plan.size);
+                }
+                verify(context, rebuilt, plan);
+                if (!rebuilt.renameTo(output)) throw new IOException("Güncelleme kaydedilemedi.");
+                return new Download(output, patch.size, true);
+            } finally { payload.delete(); }
+        } catch (FullRequired error) { throw error; }
+        catch (Exception error) {
+            throw new FullRequired(plan, "Parça güncelleme doğrulanamadı veya indirilemedi.");
+        } finally { rebuilt.delete(); }
+    }
+
+    static Download downloadFull(Context context, FullRequired consent, Progress progress) throws Exception {
+        Plan plan = consent.plan;
+        if (plan.version <= installedVersion(context)) return null;
+        File dir = updateDir(context);
+        File output = new File(dir, "update.apk");
+        File rebuilt = new File(dir, "update-rebuild.apk");
+        output.delete(); rebuilt.delete();
+        File payload = fetch(plan.assets + APK, plan.size, plan.hash, dir, "Tam APK", progress);
+        try {
+            progress.report("APK doğrulanıyor…");
+            if (!payload.renameTo(rebuilt)) throw new IOException("Güncelleme kaydedilemedi.");
+            verify(context, rebuilt, plan);
+            if (!rebuilt.renameTo(output)) throw new IOException("Güncelleme kaydedilemedi.");
+            return new Download(output, plan.size, false);
+        } finally { payload.delete(); rebuilt.delete(); }
+    }
+
+    private static File updateDir(Context context) throws IOException {
+        File dir = new File(context.getCacheDir(), "updates");
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Güncelleme klasörü oluşturulamadı.");
+        File[] old = dir.listFiles();
+        if (old != null) for (File file : old) {
+            if (file.getName().endsWith(".part") &&
+                    System.currentTimeMillis() - file.lastModified() > 7L * 24 * 60 * 60 * 1000) file.delete();
+        }
+        return dir;
+    }
+
+    static String mb(long bytes) { return String.format(Locale.ROOT, "%.1f MB", bytes / 1048576.0); }
+
+    private static File fetch(String url, long size, String digest, File dir, String label, Progress progress) throws Exception {
+        if (size < 1 || size > MAX_APK) throw new IOException("Geçersiz indirme boyutu.");
+        // Immutable release URL, expected size, and hash identify resumable partials.
+        File part = new File(dir, "update-" + hex(MessageDigest.getInstance("SHA-256")
+                .digest((url + "\n" + size + "\n" + digest).getBytes("UTF-8"))) + ".part");
+        if (part.length() > size) part.delete();
+        long got = part.length();
+        if (got < size) {
+            HttpURLConnection connection = connect(url);
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            if (got > 0) connection.setRequestProperty("Range", "bytes=" + got + "-");
+            try {
+                int code = connection.getResponseCode();
+                if (code == 206 && got > 0) {
+                    String expected = "bytes " + got + "-" + (size - 1) + "/" + size;
+                    if (!expected.equals(connection.getHeaderField("Content-Range"))) {
+                        part.delete(); throw new IOException("Geçersiz indirme aralığı.");
+                    }
+                } else if (code == 200) {
+                    got = 0;
+                } else {
+                    if (code == 416) part.delete();
+                    throw new IOException("HTTP " + code);
+                }
+                long last = 0;
+                try (InputStream in = connection.getInputStream();
+                     OutputStream out = new BufferedOutputStream(new FileOutputStream(part, got > 0))) {
+                    byte[] buffer = new byte[65536];
+                    for (int count; (count = in.read(buffer)) != -1;) {
+                        if (count > size - got) {
+                            part.delete(); throw new IOException("İndirme beklenen boyutu aştı.");
+                        }
+                        out.write(buffer, 0, count); got += count;
+                        long now = System.currentTimeMillis();
+                        if (now - last > 250) {
+                            progress.report(label + ": " + mb(got) + " / " + mb(size)); last = now;
+                        }
+                    }
+                }
+            } finally { connection.disconnect(); }
+            if (got != size) throw new IOException("Eksik indirme: " + mb(got) + " / " + mb(size));
+        }
+        if (!digest.isEmpty() && !hash(part).equals(digest)) {
+            part.delete(); throw new IOException("İndirme SHA-256 doğrulamasından geçmedi.");
+        }
+        progress.report(label + ": " + mb(size) + " / " + mb(size));
+        return part;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static long version(PackageInfo info) {
+        return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+    }
+
+    private static long installedVersion(Context context) throws Exception {
+        return version(context.getPackageManager().getPackageInfo(context.getPackageName(), 0));
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void verify(Context context, File apk, Plan plan) throws Exception {
+        if (apk.length() != plan.size || !hash(apk).equals(plan.hash))
+            throw new IOException("Güncelleme SHA-256 doğrulamasından geçmedi.");
+        PackageManager pm = context.getPackageManager();
+        PackageInfo installed = pm.getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNATURES);
+        PackageInfo candidate = pm.getPackageArchiveInfo(apk.getPath(), PackageManager.GET_SIGNATURES);
+        if (candidate == null || !context.getPackageName().equals(candidate.packageName) ||
+                version(candidate) != plan.version || version(candidate) <= version(installed) ||
+                !sameSignatures(installed.signatures, candidate.signatures))
+            throw new IOException("APK kimliği, sürümü veya imzası uyuşmuyor.");
+    }
+
+    private static boolean sameSignatures(Signature[] a, Signature[] b) {
+        return a != null && b != null && a.length > 0 && b.length > 0 &&
+                new HashSet<>(Arrays.asList(a)).equals(new HashSet<>(Arrays.asList(b)));
+    }
+
+    private static JSONObject findRustRelease() throws Exception {
+        JSONArray releases = new JSONArray(new String(readBytes(RELEASES, 8 * 1024 * 1024), "UTF-8"));
+        for (int i = 0; i < releases.length(); i++) {
+            JSONObject release = releases.getJSONObject(i);
+            String tag = release.optString("tag_name");
+            if (release.optBoolean("draft") || release.optBoolean("prerelease")
+                    || !tag.matches("rust-v[0-9]+\\.[0-9]+\\.[0-9]+")) continue;
+            JSONArray assets = release.getJSONArray("assets");
+            boolean hasApk = false, hasManifest = false;
+            for (int j = 0; j < assets.length(); j++) {
+                String name = assets.getJSONObject(j).optString("name");
+                hasApk |= name.equals(APK);
+                hasManifest |= name.equals("update.json");
+            }
+            if (hasApk && hasManifest) return release;
+        }
+        return null;
+    }
+
+    private static HttpURLConnection connect(String url) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
         connection.setConnectTimeout(15000);
         connection.setReadTimeout(30000);
         connection.setRequestProperty("User-Agent", "Android-Web-Server");
-        return connection.getInputStream();
+        return connection;
+    }
+
+    private static byte[] readBytes(String url, int max) throws IOException {
+        HttpURLConnection connection = connect(url);
+        try (InputStream in = connection.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[8192];
+            for (int count; (count = in.read(buffer)) != -1;) {
+                if (count > max - out.size()) throw new IOException("Güncelleme bilgisi çok büyük.");
+                out.write(buffer, 0, count);
+            }
+            return out.toByteArray();
+        } finally { connection.disconnect(); }
+    }
+
+    private static String hex(byte[] digest) {
+        StringBuilder hex = new StringBuilder();
+        for (byte b : digest) hex.append(String.format(Locale.ROOT, "%02x", b & 255));
+        return hex.toString();
     }
 
     private static String hash(File file) throws Exception {
@@ -97,16 +314,14 @@ final class Updates {
             int count;
             while ((count = in.read(buffer)) != -1) hash.update(buffer, 0, count);
         }
-        StringBuilder hex = new StringBuilder();
-        for (byte b : hash.digest()) hex.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
-        return hex.toString();
+        return hex(hash.digest());
     }
 
     static void apply(File installed, InputStream patch, File output, long size) throws IOException {
         try (DataInputStream in = new DataInputStream(new GZIPInputStream(patch));
              RandomAccessFile old = new RandomAccessFile(installed, "r");
              OutputStream out = new BufferedOutputStream(new FileOutputStream(output))) {
-            if (in.readInt() != 0x41575331 || in.readLong() != size || size < 1 || size > 250_000_000)
+            if (in.readInt() != 0x41575331 || in.readLong() != size || size < 1 || size > MAX_APK)
                 throw new IOException("Geçersiz güncelleme dosyası.");
             byte[] buffer = new byte[65536];
             long remaining = size;
@@ -128,6 +343,9 @@ final class Updates {
                 }
             }
             if (in.read() != -1) throw new IOException("Güncelleme dosyasında fazladan veri var.");
+        } catch (IOException error) {
+            output.delete();
+            throw error;
         }
     }
 }

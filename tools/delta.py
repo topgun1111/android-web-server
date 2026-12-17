@@ -1,4 +1,4 @@
-"""Build an APK delta from identical compressed ZIP payloads in consecutive releases."""
+"""Build an APK delta from identical compressed ZIP payloads in recent releases."""
 import argparse
 import gzip
 import hashlib
@@ -98,7 +98,7 @@ def main():
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("new", type=Path, nargs="?")
     parser.add_argument("version_code", type=int, nargs="?")
-    parser.add_argument("--base", type=Path)
+    parser.add_argument("--base", type=Path, action="append", default=[])
     args = parser.parse_args()
     if args.self_test:
         self_test()
@@ -108,18 +108,29 @@ def main():
     Path("update.delta.gz").unlink(missing_ok=True)
     new = args.new.read_bytes()
     info = {"versionCode": args.version_code, "sha256": hashlib.sha256(new).hexdigest(), "size": len(new)}
-    if args.base and args.base.is_file():
-        old = args.base.read_bytes()
+    info["patches"] = []
+    seen = set()
+    for base in args.base:
+        old = base.read_bytes()
+        base_hash = hashlib.sha256(old).hexdigest()
+        if base_hash in seen or base_hash == info["sha256"]:
+            continue
+        seen.add(base_hash)
         delta = patch(old, new)
         if reconstruct(old, delta, len(new)) != new:
             raise RuntimeError("APK delta round-trip failed")
-        print(f"Delta: {len(delta):,} / {len(new):,} bytes ({len(delta)/len(new):.1%})")
-        # PCShare policy: skip delta when less than 15% is saved.
-        if len(delta) < len(new) * 0.85:
+        print(f"{base.name}: {len(delta):,} / {len(new):,} bytes ({len(delta)/len(new):.1%})")
+        # LanShare policy: do not publish patches saving less than 15%.
+        if len(delta) >= len(new) * 0.85:
+            continue
+        name = f"update-{base_hash}-{info['sha256']}.delta.gz"
+        Path(name).write_bytes(delta)
+        info["patches"].append({"baseSha256": base_hash, "name": name,
+                                "sha256": hashlib.sha256(delta).hexdigest(), "size": len(delta)})
+        # Retain the legacy updater contract for the first suitable base.
+        if "patch" not in info:
             Path("update.delta.gz").write_bytes(delta)
-            info["patch"] = {"baseSha256": hashlib.sha256(old).hexdigest()}
-        else:
-            print("Delta not worthwhile; full APK remains available")
+            info["patch"] = {"baseSha256": base_hash}
     Path("update.json").write_text(json.dumps(info)+"\n")
 
 

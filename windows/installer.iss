@@ -24,16 +24,48 @@ SolidCompression=yes
 WizardStyle=modern
 SetupIconFile=desktop\rust.ico
 OutputDir={#OutputDir}
+#ifdef PartialUpdate
+OutputBaseFilename=rust-web-server-windows-x64-partial-update
+#else
 OutputBaseFilename=rust-web-server-windows-x64-setup
+#endif
 UninstallDisplayIcon={app}\Rust Web Server.exe
 
 [Files]
+#ifdef PartialUpdate
+Source: "{#PackageDir}\*"; Excludes: "\php\*,\cloudflared.exe"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#else
 Source: "{#PackageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 
 [Icons]
 Name: "{autoprograms}\Rust Web Server"; Filename: "{app}\Rust Web Server.exe"
 
 [Code]
+#ifdef PartialUpdate
+function RuntimeFileMatches(RelativePath, ExpectedHash: String): Boolean;
+var
+  FilePath: String;
+begin
+  Result := False;
+  FilePath := AddBackslash(ExpandConstant('{app}')) + RelativePath;
+  if not FileExists(FilePath) then Exit;
+  try
+    Result := CompareText(GetSHA256OfFile(FilePath), ExpectedHash) = 0;
+  except
+    Result := False;
+  end;
+end;
+
+#include "partial-runtime.generated.iss"
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if not PartialRuntimeMatches then
+    Result := 'Runtime files are missing or have changed. Install the full Rust Web Server Setup instead.';
+end;
+#endif
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Entry: String;
