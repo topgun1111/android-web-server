@@ -43,8 +43,9 @@ JDK 17, Gradle 8.11.1, Android SDK 35 ve Docker gerekir. `bash tools/runtime.sh`
 
 ## Geliştirme dalları
 
-- `legacy` mevcut Android uygulamasının bakımı ve geliştirilmesi içindir.
-- `rust-engine` Windows ve Android için ortak Rust motorunun geliştirme dalıdır.
+- `rust-engine` Windows ve Android için mevcut Rust motoru ve kararlı sürüm geliştirme dalıdır.
+- `rust-server-advanced` üretim düzeyinde ortak Rust HTTP motoru için ayrı geliştirme dalıdır. [Rust Server Advanced denetim ve geliştirme planı](docs/RUST_SERVER_ADVANCED_AUDIT.md). Bu dalda CI derleme/test yapar; kararlı sürüm yayımlama bu aşamada kapalıdır.
+- Eski Android uygulamasıyla birlikte çalışma testi sabit commit (1639de30) ile korunur; ayrı `legacy` geliştirme dalı kullanılmaz.
 
 ### Windows arayüzü ve komut satırı
 
