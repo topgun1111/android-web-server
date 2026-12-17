@@ -4,28 +4,13 @@ using System.IO.Compression;
 
 internal static class SiteArchiveSmoke
 {
-    [STAThread]
     public static void Main(string[] args)
     {
         var root = Path.Combine(Path.GetTempPath(), "rust-site-smoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            using (var ftp = new FtpSiteWindow(AppDomain.CurrentDomain.BaseDirectory, root))
-            {
-                Assert(!ftp.ShowInTaskbar && !ftp.MinimizeBox,
-                    "Owned FTP dialog must not create an independent taskbar entry or become stranded minimized.");
-                var terminal = System.Linq.Enumerable.Single(
-                    System.Linq.Enumerable.OfType<System.Windows.Forms.RichTextBox>(ftp.Controls));
-                var fileList = System.Linq.Enumerable.Single(
-                    System.Linq.Enumerable.OfType<System.Windows.Forms.CheckedListBox>(ftp.Controls));
-                ftp.ClientSize = new System.Drawing.Size(1440, 850);
-                Assert(terminal.Left >= fileList.Right && terminal.Height > fileList.Height,
-                    "Wide FTP layout must put the terminal to the right of the file list.");
-                ftp.ClientSize = new System.Drawing.Size(705, 758);
-                Assert(terminal.Top > fileList.Bottom, "Normal FTP layout must put the terminal below the file list.");
-            }
-            Console.WriteLine("FTP dialog taskbar configuration passed.");
+            VerifyFtpDialog(root);
             var incoming = Path.Combine(root, "incoming.zip");
             var malicious = Path.Combine(root, "invalid.zip");
             var backup = Path.Combine(root, "backup.zip");
@@ -79,6 +64,41 @@ internal static class SiteArchiveSmoke
             Console.WriteLine("ZIP import, record preservation, backup, restore and invalid ZIP protection passed.");
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    // A WinForms control installs a UI synchronization context on its thread.
+    // Keep synchronous waits on HTTP tasks off that thread so continuations can run.
+    private static void VerifyFtpDialog(string root)
+    {
+        Exception failure = null;
+        var thread = new System.Threading.Thread(delegate()
+        {
+            try
+            {
+                using (var ftp = new FtpSiteWindow(AppDomain.CurrentDomain.BaseDirectory, root))
+                {
+                    Assert(!ftp.ShowInTaskbar && !ftp.MinimizeBox,
+                        "Owned FTP dialog must not create an independent taskbar entry or become stranded minimized.");
+                    var terminal = System.Linq.Enumerable.Single(
+                        System.Linq.Enumerable.OfType<System.Windows.Forms.RichTextBox>(ftp.Controls));
+                    var fileList = System.Linq.Enumerable.Single(
+                        System.Linq.Enumerable.OfType<System.Windows.Forms.CheckedListBox>(ftp.Controls));
+                    ftp.ClientSize = new System.Drawing.Size(1440, 850);
+                    Assert(terminal.Left >= fileList.Right && terminal.Height > fileList.Height,
+                        "Wide FTP layout must put the terminal to the right of the file list.");
+                    ftp.ClientSize = new System.Drawing.Size(705, 758);
+                    Assert(terminal.Top > fileList.Bottom, "Normal FTP layout must put the terminal below the file list.");
+                }
+            }
+            catch (Exception error) { failure = error; }
+        });
+        thread.IsBackground = true;
+        thread.SetApartmentState(System.Threading.ApartmentState.STA);
+        thread.Start();
+        if (!thread.Join(TimeSpan.FromSeconds(30)))
+            throw new TimeoutException("FTP dialog smoke test did not finish.");
+        if (failure != null) throw new InvalidOperationException("FTP dialog smoke test failed.", failure);
+        Console.WriteLine("FTP dialog taskbar and layout configuration passed.");
     }
 
     private static void WriteZip(string path, params string[] names)
