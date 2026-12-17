@@ -136,7 +136,8 @@ internal sealed partial class ServerWindow
     {
         if (!settingsOnly && (!ready || changing)) { ShowError("Önce yerel sunucuyu başlatın."); return; }
         using (var dialog = new Form { Text = "Cloudflare tüneli", Width = 540, Height = 285,
-            StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog })
+            StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+            ShowInTaskbar = false, MinimizeBox = false })
         {
             string bundled = Path.Combine(Package, "cloudflared.exe");
             var binary = new TextBox { Left = 16, Top = 47, Width = 400, Text = bundled };

@@ -20,7 +20,7 @@ internal sealed partial class ServerWindow
         bool changes, sync;
         using (var dialog = new Form { Text = "GitHub’dan siteyi çek", ClientSize = new Size(510, 280),
             StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
-            MaximizeBox = false, MinimizeBox = false })
+            MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false })
         {
             var source = new TextBox { Left = 18, Top = 43, Width = 470, AccessibleName = "GitHub deposu" };
             var reference = new TextBox { Left = 18, Top = 99, Width = 470, AccessibleName = "Dal veya etiket" };

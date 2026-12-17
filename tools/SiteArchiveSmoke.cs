@@ -4,12 +4,19 @@ using System.IO.Compression;
 
 internal static class SiteArchiveSmoke
 {
+    [STAThread]
     public static void Main(string[] args)
     {
         var root = Path.Combine(Path.GetTempPath(), "rust-site-smoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
+            using (var ftp = new FtpSiteWindow(AppDomain.CurrentDomain.BaseDirectory, root))
+            {
+                Assert(!ftp.ShowInTaskbar && !ftp.MinimizeBox,
+                    "Owned FTP dialog must not create an independent taskbar entry or become stranded minimized.");
+            }
+            Console.WriteLine("FTP dialog taskbar configuration passed.");
             var incoming = Path.Combine(root, "incoming.zip");
             var malicious = Path.Combine(root, "invalid.zip");
             var backup = Path.Combine(root, "backup.zip");

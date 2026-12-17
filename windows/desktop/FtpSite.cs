@@ -93,6 +93,9 @@ internal sealed class FtpSiteWindow : Form
         this.package = package;
         SitePath = destination;
         Text = "FTP’den site al";
+        // An owned modal dialog must not advertise an independent taskbar button.
+        ShowInTaskbar = false;
+        MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = new Size(705, 758);
         Font = new Font("Segoe UI", 10);
@@ -336,7 +339,7 @@ internal sealed class FtpSiteWindow : Form
                 BeginInvoke((Action)(async () => {
                     using (var dialog = new Form { Text = "Aynı adlı dosyalar", ClientSize = new Size(575, 115),
                         FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
-                        MaximizeBox = false, MinimizeBox = false })
+                        MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false })
                     {
                         dialog.Controls.Add(new Label { Left = 12, Top = 14, Width = 548, Height = 25,
                             Text = reply["conflicts"] + " aynı adlı dosya • " + reply["identical"] + " aynı içerik" });
@@ -375,7 +378,8 @@ internal sealed class FtpSiteWindow : Form
     internal static bool ShowReview(IWin32Window owner, string title, string details, bool pending)
     {
         using (var dialog = new Form { Text = title, ClientSize = new Size(750, 470),
-            MinimumSize = new Size(520, 340), StartPosition = FormStartPosition.CenterParent })
+            MinimumSize = new Size(520, 340), StartPosition = FormStartPosition.CenterParent,
+            ShowInTaskbar = false, MinimizeBox = false })
         {
             var report = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
                 ScrollBars = ScrollBars.Both, WordWrap = false, Text = details.Replace("\n", Environment.NewLine) };
@@ -515,14 +519,15 @@ internal sealed class FtpSiteWindow : Form
         FlushProgress();
         if (logWindow != null)
         {
-            logWindow.WindowState = FormWindowState.Normal;
+            if (logWindow.WindowState == FormWindowState.Minimized)
+                logWindow.WindowState = FormWindowState.Normal;
             logWindow.Activate();
             return;
         }
         var area = Screen.FromControl(this).WorkingArea;
         logWindow = new Form { Text = logTitle.Text, StartPosition = FormStartPosition.CenterParent,
             ClientSize = new Size(Math.Min(950, area.Width - 60), Math.Min(560, area.Height - 60)),
-            MinimumSize = new Size(480, 300) };
+            MinimumSize = new Size(480, 300), ShowInTaskbar = false, MinimizeBox = false };
         expandedTerminal = CreateTerminal();
         expandedTerminal.Dock = DockStyle.Fill;
         expandedTerminal.Text = terminal.Text;

@@ -148,7 +148,7 @@ internal sealed partial class ServerWindow
         string[] lines;
         lock (history) lines = history.ToArray();
         using (var report = new Form { Text = "Tanılama", Width = 670, Height = 415,
-            StartPosition = FormStartPosition.CenterParent })
+            StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false, MinimizeBox = false })
         {
             var body = new TextBox { Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Both,
                 Text = status.Text + " • " + Url + Environment.NewLine + string.Join(Environment.NewLine, lines) };
