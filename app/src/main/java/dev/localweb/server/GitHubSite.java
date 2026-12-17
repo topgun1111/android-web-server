@@ -64,7 +64,7 @@ final class GitHubSite {
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(15000);
         connection.setReadTimeout(45000);
-        connection.setRequestProperty("User-Agent", "Rust-Web-Server");
+        connection.setRequestProperty("User-Agent", "Rust-Web-Server-Advanced");
         return connection;
     }
 

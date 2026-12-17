@@ -19,17 +19,17 @@ foreach ($file in @($engine, $php, $license)) {
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString())
 try {
     New-Item -ItemType Directory -Path $stage | Out-Null
-    Copy-Item -LiteralPath $engine -Destination $stage
+    Copy-Item -LiteralPath $engine -Destination (Join-Path $stage 'web-server-advanced-windows.exe')
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $reference = Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8\System.Net.Http.dll'
-    $desktop = Join-Path $stage 'Rust Web Server.exe'
+    $desktop = Join-Path $stage 'Rust Web Server Advanced.exe'
     $source = Join-Path $repo 'windows\desktop\Program.cs'
     $sourceDirectory = Split-Path $source -Parent
     $sources = @(Get-ChildItem -LiteralPath $sourceDirectory -Filter '*.cs' -File | ForEach-Object FullName)
     $framework = Split-Path $reference -Parent
     $appVersion = (Get-Content -LiteralPath (Join-Path $repo 'rust-release-version.txt') -Raw).Trim()
     if ($appVersion -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid application version: $appVersion" }
-    $iconPath = Join-Path $repo 'windows\desktop\rust.ico'
+    $iconPath = Join-Path $repo 'windows\desktop\rust-advanced.ico'
     $versionSource = Join-Path $stage 'version.cs'
     Set-Content -LiteralPath $versionSource -Encoding utf8 -Value ('[assembly: System.Reflection.AssemblyVersion("' + $appVersion + '.0")]')
     $references = @('/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Security.dll', "/reference:$reference",

@@ -13,7 +13,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
 final class FtpProfile {
-    private static final String ALIAS = "ftp-profile-aes";
+    private static final String ALIAS = "ftp-profile-advanced-aes";
 
     private static SecretKey key(boolean create) throws Exception {
         KeyStore keys = KeyStore.getInstance("AndroidKeyStore");

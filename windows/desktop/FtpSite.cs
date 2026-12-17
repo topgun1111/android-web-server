@@ -38,7 +38,7 @@ internal sealed class FtpSiteWindow : Form
 {
     private readonly string package;
     private readonly string workspace = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Rust Web Server", "ftp-work");
+        "Rust Web Server Advanced", "ftp-work");
     private string ProfilePath { get { return Path.Combine(Path.GetDirectoryName(workspace), "ftp-profile.bin"); } }
     private readonly TextBox host = new TextBox { Text = "ftpupload.net" };
     private readonly NumericUpDown port = new NumericUpDown { Minimum = 1, Maximum = 65535, Value = 21 };
@@ -646,6 +646,11 @@ internal sealed class FtpSiteWindow : Form
         var start = new ProcessStartInfo(php, arguments) { UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+        var runtimeTemp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Rust Web Server Advanced", "runtime-temp");
+        Directory.CreateDirectory(runtimeTemp);
+        start.EnvironmentVariables["TEMP"] = runtimeTemp;
+        start.EnvironmentVariables["TMP"] = runtimeTemp;
         var serializer = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
         using (var process = Process.Start(start))
         {

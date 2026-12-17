@@ -8,7 +8,10 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 
-PACKAGE = "dev.localweb.server.rust"
+PACKAGE = "dev.localweb.server.rust.advanced"
+STABLE_PACKAGE = "dev.localweb.server.rust"
+ADVANCED_PORT = 8090
+STABLE_PORT = 8080
 LEGACY_PACKAGE = "dev.localweb.server"
 MAIN_ACTIVITY = "dev.localweb.server.MainActivity"
 FIXTURE = """<?php
@@ -39,6 +42,7 @@ def adb(*args):
 
 apk = "app/build/outputs/apk/debug/app-debug.apk"
 legacy_apk = os.environ.get("LEGACY_APK")
+stable_apk = os.environ.get("STABLE_APK")
 digest = subprocess.check_output(
     ["php", "-r", 'echo password_hash("fixture-only", PASSWORD_BCRYPT, ["cost"=>12]);'], text=True
 )
@@ -61,9 +65,13 @@ def open_app(package):
 if legacy_apk:
     adb("install", "-g", legacy_apk)
     prepare_site(LEGACY_PACKAGE, "<?php echo 'legacy-only';")
+if stable_apk:
+    adb("install", "-g", stable_apk)
+    prepare_site(STABLE_PACKAGE, "<?php echo 'stable-only';")
 adb("install", "-g", apk)
 prepare_site(PACKAGE, "<?php echo strrev('KO-php');")
 adb("forward", "tcp:8080", "tcp:8080")
+adb("forward", "tcp:8090", "tcp:8090")
 
 
 def screen():
@@ -81,13 +89,13 @@ def tap(label):
     raise AssertionError(f"Button did not appear: {label}")
 
 
-def start_site(expected=b"php-OK"):
+def start_site(expected=b"php-OK", port=ADVANCED_PORT):
     tap("Başlat")
 
     deadline = time.monotonic() + 75
     while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen("http://127.0.0.1:8080/", timeout=2) as response:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2) as response:
                 assert response.read() == expected
             break
         except OSError:
@@ -99,14 +107,14 @@ def start_site(expected=b"php-OK"):
         raise AssertionError("PHP did not serve the test page")
 
 
-def stop_site():
+def stop_site(port=ADVANCED_PORT):
     tap("Durdur")
     # Wait for the service and its old listener to stop before altering the router.
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         stopped = any(n.get("text", "").casefold() == "başlat" for n in screen().iter("node"))
         try:
-            with urllib.request.urlopen("http://127.0.0.1:8080/_android_server_check", timeout=1):
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/_android_server_check", timeout=1):
                 listener_closed = False
         except urllib.error.HTTPError:
             listener_closed = False
@@ -125,13 +133,30 @@ if legacy_apk:
     installed = set(adb("shell", "pm", "list", "packages").splitlines())
     assert {f"package:{LEGACY_PACKAGE}", f"package:{PACKAGE}"} <= installed
     open_app(LEGACY_PACKAGE)
-    start_site(b"legacy-only")
-    stop_site()
+    start_site(b"legacy-only", STABLE_PORT)
+    stop_site(STABLE_PORT)
+
+if stable_apk:
+    installed = set(adb("shell", "pm", "list", "packages").splitlines())
+    assert {f"package:{STABLE_PACKAGE}", f"package:{PACKAGE}"} <= installed
+    open_app(STABLE_PACKAGE)
+    start_site(b"stable-only", STABLE_PORT)
 
 open_app(PACKAGE)
 start_site()
+if stable_apk:
+    with urllib.request.urlopen("http://127.0.0.1:8080/", timeout=3) as response:
+        assert response.read() == b"stable-only"
+    with urllib.request.urlopen("http://127.0.0.1:8090/", timeout=3) as response:
+        assert response.read() == b"php-OK"
+    open_app(STABLE_PACKAGE)
+    stop_site(STABLE_PORT)
+    open_app(PACKAGE)
+    with urllib.request.urlopen("http://127.0.0.1:8090/", timeout=3) as response:
+        assert response.read() == b"php-OK"
+    print("Stable and Advanced APKs serve isolated sites concurrently; stopping Stable does not stop Advanced")
 if legacy_apk:
-    print("Legacy and Rust APKs are installed side by side and serve separate site data")
+    print("Legacy and Advanced APKs are installed side by side with separate site data")
 
 # Verify a shared-storage site is served in place, including PHP writes.
 stop_site()
@@ -164,7 +189,7 @@ tap("Başlat")
 deadline = time.monotonic() + 30
 while time.monotonic() < deadline:
     try:
-        with urllib.request.urlopen("http://127.0.0.1:8080/_android_server_check", timeout=2) as response:
+        with urllib.request.urlopen("http://127.0.0.1:8090/_android_server_check", timeout=2) as response:
             assert response.headers["X-Android-Web-Server"] == "1"
             assert response.read().decode() == "PHP hazır"
         break
@@ -174,12 +199,12 @@ else:
     raise AssertionError("Existing runtime did not pick up the new router")
 
 try:
-    urllib.request.urlopen("http://127.0.0.1:8080/data/private.txt", timeout=3)
+    urllib.request.urlopen("http://127.0.0.1:8090/data/private.txt", timeout=3)
 except urllib.error.HTTPError as error:
     assert error.code == 404
 else:
     raise AssertionError("Private data was exposed")
-portal = "http://127.0.0.1:8080/portal.php"
+portal = "http://127.0.0.1:8090/portal.php"
 client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 with client.open(portal, timeout=5) as response:
     assert response.read() == b"Sign in"
@@ -203,7 +228,7 @@ for _ in range(8):
         break
 else:
     raise AssertionError("In-app connection probe did not finish")
-assert "Bağlantı testi TCP 127.0.0.1:8080" in report
+assert "Bağlantı testi TCP 127.0.0.1:8090" in report
 assert "Bağlantı testi PHP HTTP 200" in report and "uygulama sunucusu" in report
 assert "Bağlantı testi Site /portal.php HTTP 200" in report
 assert "POST portal HTTP 302" in report and "POST portal HTTP 401" in report, "Missing portal diagnostics"
@@ -215,7 +240,7 @@ tap("Site")
 assert any(n.get("text") == "Site ZIP’i aktar" for n in screen().iter("node"))
 assert any(n.get("text") == "GitHub’dan siteyi çek" for n in screen().iter("node"))
 tap("Sürüm")
-assert any(n.get("text") == "Güncelle" for n in screen().iter("node"))
+assert any(n.get("text") == "Güncellemeleri kontrol et" for n in screen().iter("node"))
 tap("İnternet")
 assert any(n.get("text") == "İnterneti aç" for n in screen().iter("node"))
 tap("İnterneti aç")

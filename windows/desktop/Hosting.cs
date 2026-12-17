@@ -16,7 +16,7 @@ using Microsoft.Win32;
 internal sealed partial class ServerWindow
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string RunValue = "RustWebServer";
+    private const string RunValue = "RustWebServerAdvanced";
     private NotifyIcon tray;
     private ToolStripMenuItem useTray, launchAtSignIn, useLan, tunnelToggle;
     private bool exiting;
@@ -66,7 +66,7 @@ internal sealed partial class ServerWindow
         var menu = new ContextMenuStrip();
         menu.Items.Add("Pencereyi aç", null, delegate { RestoreWindow(); });
         menu.Items.Add("Çıkış", null, delegate { exiting = true; Close(); });
-        tray = new NotifyIcon { Icon = Icon ?? SystemIcons.Application, Text = "Rust Web Server", ContextMenuStrip = menu };
+        tray = new NotifyIcon { Icon = Icon ?? SystemIcons.Application, Text = "Rust Web Server Advanced", ContextMenuStrip = menu };
         tray.DoubleClick += delegate { RestoreWindow(); };
         FormClosed += delegate { StopTunnel(); tray.Dispose(); };
         if (Environment.GetCommandLineArgs().Skip(1).Contains("--tray"))

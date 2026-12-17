@@ -9,8 +9,8 @@ using Microsoft.Win32;
 internal sealed partial class ServerWindow
 {
     private static readonly string ManagedSite = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Rust Web Server", "site");
-    private const string RegistryPath = @"Software\Rust Web Server";
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Rust Web Server Advanced", "site");
+    private const string RegistryPath = @"Software\Rust Web Server Advanced";
     private readonly Queue<string> history = new Queue<string>();
     private MenuStrip actions;
 
@@ -42,7 +42,7 @@ internal sealed partial class ServerWindow
         {
             if (key == null) return;
             site.Text = key.GetValue("Site", "") as string ?? "";
-            var savedPort = key.GetValue("Port", 8080);
+            var savedPort = key.GetValue("Port", DefaultPort);
             if (savedPort is int && (int)savedPort >= port.Minimum && (int)savedPort <= port.Maximum)
                 port.Value = (int)savedPort;
         }

@@ -1,6 +1,6 @@
-# Android Web Server
+# Rust Web Server Advanced
 
-Telefonda çalışan, site ZIP dosyası aktarabilen ve PHP 8.4 sunan yerel Android uygulaması. Yayımlanan APK ARM64 telefonlar içindir. Test derlemesi x86-64 emülatörleri de destekler. Varsayılan adres `http://127.0.0.1:8080`.
+Telefonda çalışan, site ZIP dosyası aktarabilen ve PHP 8.4 sunan yerel Android uygulaması. Yayımlanan APK ARM64 telefonlar içindir. Test derlemesi x86-64 emülatörleri de destekler. Varsayılan adres `http://127.0.0.1:8090`.
 
 1. Site ZIP dosyasını aktarın.
 2. Başlat’a dokunup siteyi tarayıcıda açın.
@@ -24,13 +24,13 @@ Uygulamadaki **Arka planda çalışma** ekranı Android pil optimizasyonu durumu
 
 ## HTTPS tüneli
 
-Sunucu yalnızca telefondaki `127.0.0.1` adresinde dinler. İnternet sekmesinde yerleşik named tunnel yönetilir. Yerel sunucu 8080 doluysa farklı port seçebilir; named tunnel ise 8080 gerektirir.
+Sunucu yalnızca telefondaki `127.0.0.1` adresinde dinler. İnternet sekmesinde yerleşik named tunnel yönetilir. Yerel sunucu 8090 doluysa farklı port seçebilir; named tunnel ise 8090 gerektirir.
 
 Gölkent için **tüm yollar** (veli sayfaları, statik dosyalar ve yönetim dahil) kimlik doğrulamasının arkasında olmalıdır. Gerçek verileri yayımlamadan önce [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/) üzerinde yalnızca onaylı e-posta adreslerine izin verilmeli, bypass politikası kullanılmamalı ve [tünel tarafında JWT doğrulaması](https://developers.cloudflare.com/tunnel/reference/origin-parameters/) etkinleştirilmelidir. Kimlik doğrulamasız ve geçersiz JWT isteklerinin reddedildiği test edilmeden siteyi internete açma.
 
 APK resmi cloudflared 2026.12.0 Linux ikilisini SHA-256 doğrulamasıyla içerir. Uygulamada Sunucu, İnternet, Site ve Sürüm sekmeleri vardır. İnternet varsayılan olarak kapalıdır.
 
-1. Cloudflare panelinde remotely managed (named) tunnel oluştur, bir HTTPS hostname tanımla ve hedefi `http://127.0.0.1:8080` yap. Gerçek öğrenci verileri için önce Access politikası uygula.
+1. Cloudflare panelinde remotely managed (named) tunnel oluştur, bir HTTPS hostname tanımla ve hedefi `http://127.0.0.1:8090` yap. Gerçek öğrenci verileri için önce Access politikası uygula.
 2. Yerel sunucuyu başlat. İnternet → Tünel ayarları bölümünde HTTPS adresini ve connector tokenini kaydet. Tokeni kimseyle paylaşma.
 3. İnterneti aç seçeneğine dokun. Bağlantı durumu cloudflared yerel /ready kontrolüyle gösterilir; hostname yönlendirmesini ayrıca tarayıcıyla doğrula.
 4. İnterneti kapat veya yerel sunucuyu durdur. Tünel de kapanır. Otomatik yeniden bağlanma açıksa istemci bağlantı kaybından sonra yeniden dener. Uygulama otomatik olarak internet erişimi başlatmaz.
@@ -44,12 +44,12 @@ JDK 17, Gradle 8.11.1, Android SDK 35 ve Docker gerekir. `bash tools/runtime.sh`
 ## Geliştirme dalları
 
 - `rust-engine` Windows ve Android için mevcut Rust motoru ve kararlı sürüm geliştirme dalıdır.
-- `rust-server-advanced` üretim düzeyinde ortak Rust HTTP motoru için ayrı geliştirme dalıdır. [Rust Server Advanced denetim ve geliştirme planı](docs/RUST_SERVER_ADVANCED_AUDIT.md). Bu dalda CI derleme/test yapar; kararlı sürüm yayımlama bu aşamada kapalıdır.
+- `rust-server-advanced` üretim düzeyinde ortak Rust HTTP motoru için ayrı geliştirme dalıdır. [Rust Server Advanced denetim ve geliştirme planı](docs/RUST_SERVER_ADVANCED_AUDIT.md). Bağımsız Advanced paketi CI derleme/test ve yayın sürecine sahiptir; mevcut Rust sürüm kanalına dokunmaz.
 - Eski Android uygulamasıyla birlikte çalışma testi sabit commit (1639de30) ile korunur; ayrı `legacy` geliştirme dalı kullanılmaz.
 
 ### Windows arayüzü ve komut satırı
 
-Taşınabilir Windows paketini açıp **Rust Web Server.exe** dosyasını çalıştırın.
+Taşınabilir Windows paketini açıp **Rust Web Server Advanced.exe** dosyasını çalıştırın.
 Site klasörünü ve portu seçip sunucuyu başlatabilir, hazır olduğunda tarayıcıda açabilirsiniz.
 Grafik arayüz WinForms ile, sunucu motoru Rust ile çalışır.
 
@@ -57,10 +57,10 @@ Komut satırından kaynak kodla çalıştırmak için Rust (Cargo) ve Windows i�
 test sitesi ve platforma uygun bir PHP yönlendiricisi alır.
 
 ```powershell
-cargo run --locked -p web-server-windows -- "C:\php\php.exe" "C:\test-site" "C:\test-router.php" 8080
+cargo run --locked -p web-server-windows -- "C:\php\php.exe" "C:\test-site" "C:\test-router.php" 8090
 ```
 
-Tarayıcıda `http://127.0.0.1:8080/` adresini açın. Kapatmak için çalıştırdığınız
+Tarayıcıda `http://127.0.0.1:8090/` adresini açın. Kapatmak için çalıştırdığınız
 konsolda Enter'a basın. Windows paketleme ve Gölkent doğrulaması henüz tamamlanmadı.
 
 
@@ -76,17 +76,15 @@ Rust dalında Android APK derlemesi için mevcut çalışma zamanına ek olarak
 Linux üzerinde NDK 27.2.12479018 ile `bash tools/rust-android.sh` çalıştırın.
 
 
-### Android sürümlerini yan yana kullanma
+### Advanced sürümünü yan yana kullanma
 
-Legacy uygulamasının kimliği `dev.localweb.server`, **Rust Web Server** uygulamasının
-kimliği `dev.localweb.server.rust`. Her uygulama ayrı site dosyaları ve ayarlar kullanır.
-Mevcut siteyi Rust sürümüne taşımak için Legacy içinde ZIP yedeği alıp Rust
-uygulamasındaki Site yedeği ekranından geri yükleyin.
-Rust güncelleyicisi `rust-vX.Y.Z` sürümlerini kullanır.
+Advanced Android kimliği `dev.localweb.server.rust.advanced`; Legacy `dev.localweb.server` ve normal Rust `dev.localweb.server.rust` paketlerinden bağımsızdır. Windows Advanced ayrı uygulama/kurulum kimliği, program klasörü, kullanıcı ayarları, başlangıç girdisi ve site verisi kullanır. Mor logo Advanced sürümünü ayırt eder. Uygulamalar varsayılan olarak farklı portlarda çalışır (normal 8080, Advanced 8090; kullanılabilir portlar 8090–8099). Cloudflare için Advanced'e ait ayrı hostname/tünel ve 8090 origin kullanın.
 
-Windows sürümünü güncellemek için yeni kurulum dosyasını mevcut kurulumun üzerine çalıştırın.
-Rust dalından sürüm yayımlamak için `rust-release-version.txt` dosyasındaki sürümü artırın ve `[publish rust]` içeren bir commit gönderin. Her iki platformun testleri geçince GitHub Releases taslağı yayımlanır.
+Kurulumu mevcut uygulama üzerine yapmayın. Site ve kayıtları taşımak isterseniz ZIP yedeğini Advanced'e geri yükleyin; harici klasör seçiyorsanız aynı klasörü iki uygulamanın eşzamanlı olarak değiştirmesine izin vermeyin. Her iki sürümün aynı hostname veya portu paylaşması desteklenmez; ayrı browser profili/hostnames kullanmak oturum çakışmasını önler.
 
+Advanced güncelleyicisi yalnızca `rust-advanced-vX.Y.Z` sürümlerini kullanır. İlk yayın 0.1.0'dır. Android kısmi paketler sadece önceki Advanced APK'lerinden oluşturulur; Windows kısmi kurulum mevcut Advanced kurulumunda doğrulanmış çalışma zamanını kullanır.
+
+Advanced dalından sürüm yayımlamak için `rust-release-version.txt` dosyasındaki Advanced sürümünü artırın ve `[publish advanced]` içeren bir commit gönderin. Testler geçince GitHub Releases taslağı yayımlanır. Stable sürüm ve etiketleri bu süreçten etkilenmez.
 
 ### Windows site yönetimi
 

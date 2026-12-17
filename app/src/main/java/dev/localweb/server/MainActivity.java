@@ -91,7 +91,7 @@ public final class MainActivity extends Activity {
         int inset = (int)(24 * getResources().getDisplayMetrics().density);
         layout.setPadding(inset, inset, inset, inset);
         TextView title = new TextView(this);
-        title.setText("Android Web Server");
+        title.setText(R.string.app_name);
         title.setTextSize(24);
         layout.addView(title);
         status = new TextView(this);
@@ -233,7 +233,7 @@ public final class MainActivity extends Activity {
         PowerManager power = getSystemService(PowerManager.class);
         boolean exempt = power.isIgnoringBatteryOptimizations(getPackageName());
         String state = exempt ? "Android pil optimizasyonu: muaf." : "Android pil optimizasyonu: uygulanıyor.";
-        String guidance = "\n\nVivo / OriginOS: Ayarlar → Pil → Arka plan güç tüketimi yönetimi. Android Web Server için arka planda çalışmaya izin ver. Bu üretici ayarı yukarıdaki Android durumunda görünmeyebilir.";
+        String guidance = "\n\nVivo / OriginOS: Ayarlar → Pil → Arka plan güç tüketimi yönetimi. Rust Web Server Advanced için arka planda çalışmaya izin ver. Bu üretici ayarı yukarıdaki Android durumunda görünmeyebilir.";
         new AlertDialog.Builder(this).setTitle("Arka planda çalışma").setMessage(state + guidance)
                 .setNeutralButton("Uygulama ayarları", (dialog, which) -> startActivity(
                         new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))))
@@ -308,7 +308,7 @@ public final class MainActivity extends Activity {
         }
         if (RuntimeFiles.externalAccess()) { openLocalFolderPicker(); return; }
         new AlertDialog.Builder(this).setTitle("Yerel site klasörü")
-                .setMessage("PHP ve dosya eşitleme işlemleri seçilen klasörde doğrudan çalışır. Android’in tüm dosyalara erişim izni gereklidir. Yalnız siteye ayrılmış bir klasör seçin.")
+                .setMessage("PHP ve dosya eşitleme işlemleri seçilen klasörde doğrudan çalışır. Android’in tüm dosyalara erişim izni gereklidir. Yalnız Advanced sürümüne ayrılmış, diğer sunucu uygulamalarından farklı bir klasör seçin.")
                 .setPositiveButton("İzin ver", (dialog, which) -> {
                     try {
                         startActivityForResult(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
@@ -352,7 +352,7 @@ public final class MainActivity extends Activity {
             if (!folder.getPath().startsWith(root.getCanonicalPath() + File.separator))
                 throw new java.io.IOException("Klasör yolu geçersiz.");
             new AlertDialog.Builder(this).setTitle("Bu klasörü site olarak kullan?")
-                    .setMessage(folder.getPath() + "\n\nDosyalar kopyalanmaz. PHP, FTP, GitHub ve geri yükleme işlemleri bu klasörü doğrudan değiştirebilir.")
+                    .setMessage(folder.getPath() + "\n\nDosyalar kopyalanmaz. PHP, FTP, GitHub ve geri yükleme işlemleri bu klasörü doğrudan değiştirebilir. Stable sürümle aynı klasörü seçmeyin; harici dosyalar uygulamalar arasında yalıtılmaz.")
                     .setPositiveButton("Kullan", (dialog, which) -> {
                         if (busy || WebService.active) return;
                         getSharedPreferences("site-location", MODE_PRIVATE).edit().putString("external", folder.getPath()).apply();
@@ -482,7 +482,7 @@ public final class MainActivity extends Activity {
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(24, 8, 24, 8);
-        info(form, "Cloudflare panelinde bir named tunnel oluşturun. Public hostname hedefi: http://127.0.0.1:8080");
+        info(form, "Advanced için ayrı bir Cloudflare named tunnel, token ve hostname oluşturun. Public hostname hedefi: http://127.0.0.1:" + WebService.FIRST_PORT);
         EditText address = new EditText(this);
         address.setSingleLine(true);
         address.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
@@ -588,7 +588,7 @@ public final class MainActivity extends Activity {
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String report = Diagnostics.report(this);
             ClipboardManager clipboard = getSystemService(ClipboardManager.class);
-            clipboard.setPrimaryClip(ClipData.newPlainText("Android Web Server Tanılama", report));
+            clipboard.setPrimaryClip(ClipData.newPlainText("Rust Web Server Advanced Tanılama", report));
             details.setText(report);
             Toast.makeText(this, "Tanılama kopyalandı.", Toast.LENGTH_SHORT).show();
         });

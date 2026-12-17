@@ -53,16 +53,19 @@ internal static class SiteArchiveSmoke
             using (var zip = ZipFile.OpenRead(githubZip))
                 Assert(zip.Entries.Count > 0, "GitHub download returned an empty archive.");
             Console.WriteLine("GitHub public repository archive download passed.");
+            TestAdvancedReleaseSelection();
+            // The first Advanced release has no published predecessor; when one exists,
+            // verify its real download too, without consulting or installing Stable assets.
             using (var client = GitHubNetwork.Create(true, TimeSpan.FromMinutes(2)))
             {
-                var release = ServerWindow.FindUpdate(client, new Version(0, 3, 0, 0)).GetAwaiter().GetResult();
-                Assert(release != null && ServerWindow.InstallerAsset(release).size > 0,
-                    "The updater could not resolve a valid published Windows installer.");
-                if (Array.IndexOf(args, "--verify-release-download") >= 0)
+                var release = ServerWindow.FindUpdate(client, new Version(0, 0, 0, 0)).GetAwaiter().GetResult();
+                if (release != null && Array.IndexOf(args, "--verify-release-download") >= 0)
                 {
                     ServerWindow.DownloadInstaller(client, release, Path.Combine(root, "setup.exe")).GetAwaiter().GetResult();
-                    Console.WriteLine("GitHub installer download and SHA-256 verification passed.");
+                    Console.WriteLine("Advanced installer download and SHA-256 verification passed.");
                 }
+                else if (release == null)
+                    Console.WriteLine("No published Advanced predecessor; synthetic channel tests passed.");
             }
             Console.WriteLine("ZIP import, record preservation, backup, restore and invalid ZIP protection passed.");
         }
@@ -102,6 +105,40 @@ internal static class SiteArchiveSmoke
             throw new TimeoutException("FTP dialog smoke test did not finish.");
         if (failure != null) throw new InvalidOperationException("FTP dialog smoke test failed.", failure);
         Console.WriteLine("FTP dialog taskbar and layout configuration passed.");
+    }
+
+    private static ServerWindow.Release ReleaseFixture(string tag, string assetName, bool draft = false, bool prerelease = false)
+    {
+        return new ServerWindow.Release {
+            tag_name = tag, draft = draft, prerelease = prerelease,
+            assets = new List<ServerWindow.Asset> {
+                new ServerWindow.Asset { name = assetName, size = 100, digest = "sha256:" + new string('a', 64) }
+            }
+        };
+    }
+
+    private static void TestAdvancedReleaseSelection()
+    {
+        const string advanced = "rust-web-server-advanced-windows-x64-setup.exe";
+        const string stable = "rust-web-server-windows-x64-setup.exe";
+        var duplicate = ReleaseFixture("rust-advanced-v99.1.1", advanced);
+        duplicate.assets.Add(duplicate.assets[0]);
+        var invalid = ReleaseFixture("rust-advanced-v99.1.2", advanced);
+        invalid.assets[0].digest = "invalid";
+        var rejected = new List<ServerWindow.Release> {
+            ReleaseFixture("rust-v99.0.0", advanced),
+            ReleaseFixture("rust-advanced-v99.0.0", stable),
+            ReleaseFixture("rust-advanced-v99.0.1", advanced, draft: true),
+            ReleaseFixture("rust-advanced-v99.0.2", advanced, prerelease: true),
+            ReleaseFixture("rust-advanced-v1.2.3.4", advanced),
+            ReleaseFixture("rust-advanced-v999999999999.0.0", advanced),
+            duplicate, invalid
+        };
+        Assert(ServerWindow.SelectLatestRelease(rejected) == null, "Stable, draft or invalid release accepted by Advanced updater.");
+        rejected.Add(ReleaseFixture("rust-advanced-v0.1.1", advanced));
+        rejected.Add(ReleaseFixture("rust-advanced-v0.2.0", advanced));
+        Assert(ServerWindow.SelectLatestRelease(rejected).tag_name == "rust-advanced-v0.2.0", "Wrong Advanced candidate selected.");
+        Console.WriteLine("Independent Advanced update-channel selection passed.");
     }
 
     private static void TestPartialRuntime(string root)

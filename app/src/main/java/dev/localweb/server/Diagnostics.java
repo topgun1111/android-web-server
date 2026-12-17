@@ -29,7 +29,7 @@ final class Diagnostics {
             version = info.versionName + " (" + info.versionCode + ")";
         } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
         StringBuilder report = new StringBuilder()
-                .append("Android Web Server ").append(version).append('\n')
+                .append(context.getString(R.string.app_name)).append(" ").append(version).append('\n')
                 .append("Android ").append(Build.VERSION.RELEASE).append(" · SDK ").append(Build.VERSION.SDK_INT).append('\n')
                 .append("Cihaz: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n')
                 .append("Mimari: ").append(String.join(", ", Build.SUPPORTED_64_BIT_ABIS)).append('\n')

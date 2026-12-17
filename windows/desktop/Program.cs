@@ -10,11 +10,13 @@ internal sealed partial class ServerWindow : Form
 {
     private static readonly Color Ink = Color.FromArgb(20, 35, 50);
     private static readonly Color Muted = Color.FromArgb(73, 91, 109);
-    private static readonly Color Accent = Color.FromArgb(0, 112, 105);
+    private static readonly Color Accent = Color.FromArgb(124, 58, 237);
     private static readonly Color Canvas = Color.FromArgb(239, 244, 248);
     private static readonly string Package = AppDomain.CurrentDomain.BaseDirectory;
+    private const int DefaultPort = 8090;
+    private const string InstanceMutex = @"Local\RustWebServerAdvanced-7A2902EE-1F0D-450C-B42E-69B474ED622A";
     private readonly TextBox site = new TextBox { Name = "SiteFolder" };
-    private readonly NumericUpDown port = new NumericUpDown { Name = "Port", Minimum = 1024, Maximum = 65535, Value = 8080 };
+    private readonly NumericUpDown port = new NumericUpDown { Name = "Port", Minimum = 1024, Maximum = 65535, Value = DefaultPort };
     private readonly Button browse = new Button();
     private readonly Button toggle = new Button { Name = "ServerToggle" };
     private readonly Button open = new Button { Name = "OpenBrowser" };
@@ -33,14 +35,19 @@ internal sealed partial class ServerWindow : Form
     [STAThread]
     private static void Main()
     {
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new ServerWindow());
+        bool createdNew;
+        using (var instance = new System.Threading.Mutex(false, InstanceMutex, out createdNew))
+        {
+            if (!createdNew) return;
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new ServerWindow());
+        }
     }
 
     private ServerWindow()
     {
-        Text = "Rust Web Server";
+        Text = "Rust Web Server Advanced";
         Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -52,7 +59,7 @@ internal sealed partial class ServerWindow : Form
 
         var header = new Panel { Top = 24, Width = 640, Height = 102, BackColor = Ink,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-        header.Controls.Add(MakeLabel("Rust Web Server", 28, 16, 540, 43, 25, Color.White, true));
+        header.Controls.Add(MakeLabel("Rust Web Server Advanced", 28, 16, 540, 43, 25, Color.White, true));
         header.Controls.Add(MakeLabel("Yerel PHP sunucusu", 30, 64, 540, 25, 10, Color.FromArgb(188, 211, 222), false));
 
         var card = new Panel { Left = 28, Top = 148, Width = 584, Height = 236, BackColor = Color.White,
@@ -143,17 +150,23 @@ internal sealed partial class ServerWindow : Form
         }
         try
         {
-            if (port.Value == 8080)
-                port.Value = AvailablePort(8080, 10, useLan.Checked ? System.Net.IPAddress.Any : System.Net.IPAddress.Loopback);
+            port.Value = AvailablePort((int)port.Value, port.Value == DefaultPort ? 10 : 1,
+                useLan.Checked ? System.Net.IPAddress.Any : System.Net.IPAddress.Loopback);
             var root = new DirectoryInfo(folder).FullName;
             var php = Path.Combine(Package, "php", "php.exe");
             var router = Path.Combine(Package, "router.php");
-            var start = new ProcessStartInfo(Path.Combine(Package, "web-server-windows.exe"),
+            var start = new ProcessStartInfo(Path.Combine(Package, "web-server-advanced-windows.exe"),
                 Quote(php) + " " + Quote(root) + " " + Quote(router) + " " + port.Value + (useLan.Checked ? " --lan" : ""))
             {
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardInput = true, RedirectStandardError = true
             };
+            // Keep PHP's default temporary/session storage apart from the stable edition.
+            var runtimeTemp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Rust Web Server Advanced", "runtime-temp");
+            Directory.CreateDirectory(runtimeTemp);
+            start.EnvironmentVariables["TEMP"] = runtimeTemp;
+            start.EnvironmentVariables["TMP"] = runtimeTemp;
             server = Process.Start(start);
             lastLog = null;
             server.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs line) {
@@ -268,6 +281,6 @@ internal sealed partial class ServerWindow : Form
     private void ShowError(string text)
     {
         MessageBox.Show(this, string.IsNullOrWhiteSpace(text) ? "PHP işlemi sona erdi." : text,
-            "Rust Web Server", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            "Rust Web Server Advanced", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 }

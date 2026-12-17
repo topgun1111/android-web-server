@@ -15,9 +15,10 @@ using System.Windows.Forms;
 
 internal sealed partial class ServerWindow
 {
-    private const string ReleaseEndpoint = "https://api.github.com/repos/topgun1111/android-web-server/releases?per_page=30";
-    private const string SetupFilename = "rust-web-server-windows-x64-setup.exe";
-    private const string PartialFilename = "rust-web-server-windows-x64-partial-update.exe";
+    private const string ReleasePrefix = "rust-advanced-v";
+    private const string ReleaseEndpoint = "https://api.github.com/repos/topgun1111/android-web-server/releases?per_page=100";
+    private const string SetupFilename = "rust-web-server-advanced-windows-x64-setup.exe";
+    private const string PartialFilename = "rust-web-server-advanced-windows-x64-partial-update.exe";
     private const string PartialManifestFilename = "windows-partial.json";
     private const long MaximumManifestSize = 4L * 1024 * 1024;
     private const long MaximumInstallerSize = 250L * 1024 * 1024;
@@ -71,7 +72,7 @@ internal sealed partial class ServerWindow
 
         internal UpdateInfoWindow(Version current)
         {
-            Text = "Rust Web Server — Güncelleme";
+            Text = "Rust Web Server Advanced — Güncelleme";
             StartPosition = FormStartPosition.CenterParent;
             AutoScaleMode = AutoScaleMode.Font;
             ClientSize = new Size(540, 310);
@@ -186,7 +187,7 @@ internal sealed partial class ServerWindow
                     window.Finish("Güncelleme kontrolü tamamlandı.", false);
                     return false;
                 }
-                string version = candidate.tag_name.Substring(6);
+                string version = candidate.tag_name.Substring(ReleasePrefix.Length);
                 window.SetLatest(version);
                 if (new Version(version + ".0") <= current)
                 {
@@ -208,7 +209,7 @@ internal sealed partial class ServerWindow
                 if (answer != DialogResult.OK) { window.Finish("Güncelleme iptal edildi.", false); return false; }
 
                 var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "Rust Web Server", "updates", candidate.tag_name, Guid.NewGuid().ToString("N"));
+                    "Rust Web Server Advanced", "updates", candidate.tag_name, Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(directory);
                 var target = Path.Combine(directory, selected.name);
                 bool launched = false;
@@ -245,7 +246,9 @@ internal sealed partial class ServerWindow
                     if (server != null) await StopServer();
                     if (server != null) throw new IOException("Sunucu kapanmadı. Güncelleme başlatılmadı.");
                     window.Stage("Doğrulanmış kurulum başlatılıyor…", true);
-                    Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+                    // Updating a portable or custom installation targets the running Advanced directory.
+                    Process.Start(new ProcessStartInfo(target, "/DIR=" + Quote(Package.TrimEnd(Path.DirectorySeparatorChar)))
+                        { UseShellExecute = true });
                     launched = true;
                     window.Finish("Kurulum başlatıldı.", true);
                     return true;
@@ -265,27 +268,60 @@ internal sealed partial class ServerWindow
     internal static async Task<Release> FindUpdate(HttpClient client, Version current)
     {
         var latest = await FindLatestRelease(client);
-        return latest != null && new Version(latest.tag_name.Substring(6) + ".0") > current ? latest : null;
+        return latest != null && new Version(latest.tag_name.Substring(ReleasePrefix.Length) + ".0") > current ? latest : null;
     }
 
     private static async Task<Release> FindLatestRelease(HttpClient client)
     {
-        using (var response = await client.GetAsync(ReleaseEndpoint))
+        // Stable releases share this repository and must not push Advanced out of view.
+        var releases = new List<Release>();
+        for (int page = 1; page <= 20; page++)
         {
-            GitHubNetwork.CheckStatus(response, "GitHub sürüm listesi");
-            var body = await response.Content.ReadAsStringAsync();
-            var releases = new JavaScriptSerializer().Deserialize<List<Release>>(body);
-            return releases.Where(r => !r.draft && !r.prerelease
-                    && r.tag_name != null && Regex.IsMatch(r.tag_name, @"\Arust-v[0-9]+\.[0-9]+\.[0-9]+\z")
-                    && r.assets != null && r.assets.Any(a => a.name == SetupFilename))
-                .OrderByDescending(r => new Version(r.tag_name.Substring(6) + ".0"))
-                .FirstOrDefault();
+            using (var response = await client.GetAsync(ReleaseEndpoint + "&page=" + page))
+            {
+                GitHubNetwork.CheckStatus(response, "GitHub sürüm listesi");
+                var body = await response.Content.ReadAsStringAsync();
+                var batch = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 }.Deserialize<List<Release>>(body);
+                if (batch == null) throw new IOException("GitHub sürüm listesi geçersiz.");
+                releases.AddRange(batch);
+                if (batch.Count < 100) break;
+            }
         }
+        return SelectLatestRelease(releases);
+    }
+
+    private static bool TryAdvancedVersion(string tag, out Version version)
+    {
+        version = null;
+        return tag != null && Regex.IsMatch(tag, @"\Arust-advanced-v[0-9]+\.[0-9]+\.[0-9]+\z")
+            && Version.TryParse(tag.Substring(ReleasePrefix.Length) + ".0", out version);
+    }
+
+    internal static Release SelectLatestRelease(IEnumerable<Release> releases)
+    {
+        if (releases == null) return null;
+        Release selected = null;
+        Version best = null;
+        foreach (var release in releases)
+        {
+            Version version;
+            if (release == null || release.draft || release.prerelease || !TryAdvancedVersion(release.tag_name, out version))
+                continue;
+            try { InstallerAsset(release); }
+            catch (InvalidOperationException) { continue; }
+            catch (IOException) { continue; }
+            if (best == null || version > best) { best = version; selected = release; }
+        }
+        return selected;
     }
 
     internal static Asset InstallerAsset(Release release)
     {
-        var asset = release.assets.Single(a => a.name == SetupFilename);
+        Version version;
+        if (release == null || release.draft || release.prerelease || !TryAdvancedVersion(release.tag_name, out version)
+                || release.assets == null)
+            throw new IOException("Rust Web Server Advanced sürümü geçersiz.");
+        var asset = release.assets.Single(a => a != null && a.name == SetupFilename);
         ValidateAsset(asset, MaximumInstallerSize);
         return asset;
     }
@@ -343,7 +379,7 @@ internal sealed partial class ServerWindow
             ValidateAsset(manifest, MaximumManifestSize);
             if (partial.size + manifest.size >= InstallerAsset(release).size * 0.85) return null;
             // Verify the GitHub digest and size before parsing the manifest.
-            var temp = Path.Combine(Path.GetTempPath(), "rust-runtime-" + Guid.NewGuid().ToString("N") + ".json");
+            var temp = Path.Combine(Path.GetTempPath(), "rust-advanced-runtime-" + Guid.NewGuid().ToString("N") + ".json");
             try
             {
                 status("Kısmi güncelleme uyumluluk bilgisi indiriliyor…");
@@ -367,6 +403,11 @@ internal sealed partial class ServerWindow
     private static async Task DownloadAsset(HttpClient client, Release release, Asset asset, string target, long limit,
         Action<long, long> progress = null, Action verifying = null)
     {
+        Version version;
+        if (release == null || !TryAdvancedVersion(release.tag_name, out version)
+                || release.draft || release.prerelease || asset == null
+                || (asset.name != SetupFilename && asset.name != PartialFilename && asset.name != PartialManifestFilename))
+            throw new IOException("Rust Web Server Advanced güncelleme dosyası geçersiz.");
         ValidateAsset(asset, limit);
         var url = "https://github.com/topgun1111/android-web-server/releases/download/" + release.tag_name + "/" + asset.name;
         using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10)))

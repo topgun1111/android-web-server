@@ -68,7 +68,7 @@ internal sealed partial class ServerWindow
         if (!changes && Directory.Exists(previous) &&
             MessageBox.Show(this, "Seçilen klasördeki site dosyaları değiştirilecek. Yerel kayıtlar korunur.",
                 "GitHub", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
-        var archive = Path.Combine(Path.GetTempPath(), "rust-site-" + Guid.NewGuid().ToString("N") + ".zip");
+        var archive = Path.Combine(Path.GetTempPath(), "rust-advanced-site-" + Guid.NewGuid().ToString("N") + ".zip");
         changing = true;
         UpdateControls();
         status.Text = "Site GitHub’dan çekiliyor…";
@@ -85,7 +85,7 @@ internal sealed partial class ServerWindow
             var input = new Dictionary<string, object> {
                 { "scan", changes }, { "sync", sync }, { "mode", changes ? "github-changes" : "github-head" }, { "repository", repository },
                 { "ref", branch }, { "token", token }, { "previous", last }, { "target", previous },
-                { "work", Path.Combine(Path.GetTempPath(), "rust-github-work") }
+                { "work", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Rust Web Server Advanced", "github-work") }
             };
             var reply = await Task.Run(() => FtpSiteWindow.ExecuteTransfer(Package, input,
                 message => BeginInvoke((Action)(() => { if (changing) status.Text = message; }))));

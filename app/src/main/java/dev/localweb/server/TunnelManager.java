@@ -74,7 +74,7 @@ final class TunnelManager {
         Context c = context.getApplicationContext();
         if (active) return;
         if (!WebService.ready) { status = "Önce yerel sunucuyu başlatın"; return; }
-        if (WebService.port != 8080) { status = "Tünel için yerel port 8080 gerekli"; return; }
+        if (WebService.port != WebService.FIRST_PORT) { status = "Tünel için yerel port " + WebService.FIRST_PORT + " gerekli"; return; }
         if (!configured(c)) { status = "Önce tünel ayarlarını kaydedin"; return; }
         wanted = true;
         active = true;
@@ -94,7 +94,7 @@ final class TunnelManager {
             group = 0;
         }
     }
-    private static boolean shouldRun() { return wanted && WebService.ready && WebService.port == 8080; }
+    private static boolean shouldRun() { return wanted && WebService.ready && WebService.port == WebService.FIRST_PORT; }
     private static void supervise(Context c) {
         try {
             while (shouldRun()) {

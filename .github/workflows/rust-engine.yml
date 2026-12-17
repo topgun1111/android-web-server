@@ -1,7 +1,7 @@
-name: Rust engine
+name: Rust Server Advanced
 on:
   push:
-    branches: [rust-engine, rust-server-advanced]
+    branches: [rust-server-advanced]
     paths-ignore:
       - "docs/**"
       - "README.md"
@@ -22,19 +22,19 @@ jobs:
       - uses: actions/checkout@v4
       - name: Prepare Rust release draft
         id: plan
-        if: github.event_name == 'push' && github.ref == 'refs/heads/rust-engine' && contains(github.event.head_commit.message, '[publish rust]')
+        if: github.event_name == 'push' && github.ref == 'refs/heads/rust-server-advanced' && contains(github.event.head_commit.message, '[publish advanced]')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           version="$(cat rust-release-version.txt)"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          tag="rust-v$version"
+          tag="rust-advanced-v$version"
           if existing="$(gh release view "$tag" --json isDraft,targetCommitish 2>/dev/null)"; then
             jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' <<<"$existing"
           else
-            gh release create "$tag" --draft --latest=false --target "$GITHUB_SHA" --title "Rust Web Server $version" \
-              --notes 'Rust Android installs alongside Legacy. Android delta patches are available for compatible recent APKs. Windows partial Setup retains matching runtimes; full Setup remains available.'
+            gh release create "$tag" --draft --latest=false --target "$GITHUB_SHA" --title "Rust Web Server Advanced $version" \
+              --notes 'Independent Advanced edition, installs alongside Legacy and Rust Web Server. Purple logo, separate data and updater. Default port 8090. Android and Windows partial updates only use compatible Advanced releases.'
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -56,13 +56,13 @@ jobs:
       - name: Package and test portable Windows build
         shell: pwsh
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'web-server-windows.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'web-server-advanced-windows.zip'
           $portable = Join-Path $env:RUNNER_TEMP 'portable windows'
           $phpDirectory = Split-Path (Get-Command php.exe).Source -Parent
           $releaseBuild = "${{ needs.release-plan.outputs.tag }}" -ne ""
           ./tools/package-windows.ps1 -PhpDirectory $phpDirectory -OutputZip $zip -VerifyArchives -VerifyReleaseDownload:$releaseBuild
           Expand-Archive -LiteralPath $zip -DestinationPath $portable
-          $env:SERVER_EXE = Join-Path $portable 'web-server-windows.exe'
+          $env:SERVER_EXE = Join-Path $portable 'web-server-advanced-windows.exe'
           $env:SERVER_PHP = Join-Path $portable 'php/php.exe'
           $env:SERVER_ROUTER = Join-Path $portable 'router.php'
           python tools/rust-windows-smoke.py
@@ -88,25 +88,30 @@ jobs:
           }
           $portable = Join-Path $env:RUNNER_TEMP 'portable windows'
           $destination = Join-Path $env:RUNNER_TEMP 'installed windows'
-          $installer = Join-Path $env:RUNNER_TEMP 'rust-web-server-windows-x64-setup.exe'
+          $installer = Join-Path $env:RUNNER_TEMP 'rust-web-server-advanced-windows-x64-setup.exe'
           & $iscc "/DVersion=$env:RELEASE_VERSION" "/DPackageDir=$portable" "/DOutputDir=$env:RUNNER_TEMP" windows/installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installArguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="' + $destination + '"'
           $baseline = Join-Path $env:RUNNER_TEMP 'rust-0.4.0-setup.exe'
+          $stableDestination = Join-Path $env:RUNNER_TEMP 'installed stable windows'
+          $stableArguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="' + $stableDestination + '"'
           gh release download rust-v0.4.0 --pattern 'rust-web-server-windows-x64-setup.exe' --output $baseline
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($setup in @($baseline, $installer)) {
-            $process = Start-Process -FilePath $setup -ArgumentList $installArguments -PassThru -Wait
-            if ($process.ExitCode -ne 0) { throw "Windows Setup failed: $($process.ExitCode)" }
-          }
-          $installedVersion = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $destination 'Rust Web Server.exe')).Version
+          $process = Start-Process -FilePath $baseline -ArgumentList $stableArguments -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "Stable Setup failed: $($process.ExitCode)" }
+          $stableExe = Join-Path $stableDestination 'Rust Web Server.exe'
+          $stableHash = (Get-FileHash -LiteralPath $stableExe -Algorithm SHA256).Hash
+          $process = Start-Process -FilePath $installer -ArgumentList $installArguments -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "Advanced Setup failed: $($process.ExitCode)" }
+          if ((Get-FileHash -LiteralPath $stableExe -Algorithm SHA256).Hash -ne $stableHash) { throw "Advanced installer modified Stable" }
+          $installedVersion = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $destination 'Rust Web Server Advanced.exe')).Version
           if ($installedVersion.ToString(3) -ne $env:RELEASE_VERSION) { throw "Unexpected installed version: $installedVersion" }
           ./tools/smoke-windows-desktop.ps1 -PackageDirectory $destination
           # LanSuite-style partial setup retains identical PHP and tunnel runtimes.
           ./tools/generate-windows-partial.ps1 -PackageDirectory $portable -OutputDirectory $env:RUNNER_TEMP
           & $iscc "/DVersion=$env:RELEASE_VERSION" "/DPackageDir=$portable" "/DOutputDir=$env:RUNNER_TEMP" /DPartialUpdate windows/installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $partial = Join-Path $env:RUNNER_TEMP 'rust-web-server-windows-x64-partial-update.exe'
+          $partial = Join-Path $env:RUNNER_TEMP 'rust-web-server-advanced-windows-x64-partial-update.exe'
           $manifest = Join-Path $env:RUNNER_TEMP 'windows-partial.json'
           if ((Get-Item -LiteralPath $partial).Length -ge (Get-Item -LiteralPath $installer).Length) {
             throw "Partial installer is not smaller than full setup"
@@ -119,7 +124,8 @@ jobs:
           $after = $runtime | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash + ':' + (Get-Item -LiteralPath $_.FullName).LastWriteTimeUtc.Ticks }
           if (Compare-Object $before $after -SyncWindow 0) { throw "Partial Setup modified existing runtime files" }
           ./tools/smoke-windows-desktop.ps1 -PackageDirectory $destination
-          gh release upload $env:RELEASE_TAG $installer (Join-Path $env:RUNNER_TEMP 'web-server-windows.zip') $partial $manifest --clobber
+          if ((Get-FileHash -LiteralPath $stableExe -Algorithm SHA256).Hash -ne $stableHash) { throw "Advanced partial installer modified Stable" }
+          gh release upload $env:RELEASE_TAG $installer (Join-Path $env:RUNNER_TEMP 'web-server-advanced-windows.zip') $partial $manifest --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   android-engine:
@@ -152,6 +158,11 @@ jobs:
       - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools ndk;27.2.12479018'
+      - name: Test Advanced Android update channel
+        run: |
+          mkdir -p "$RUNNER_TEMP/channel-test"
+          javac -d "$RUNNER_TEMP/channel-test" app/src/main/java/dev/localweb/server/AdvancedReleaseChannel.java app/src/test/java/dev/localweb/server/AdvancedReleaseChannelTest.java
+          java -cp "$RUNNER_TEMP/channel-test" dev.localweb.server.AdvancedReleaseChannelTest
       - run: bash tools/runtime.sh
       - name: Build the Legacy coexistence fixture
         run: |
@@ -165,7 +176,17 @@ jobs:
           cp "$legacy/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/legacy-debug.apk"
           echo "LEGACY_APK=$RUNNER_TEMP/legacy-debug.apk" >> "$GITHUB_ENV"
       - run: ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/27.2.12479018" bash tools/rust-android.sh
-      - run: VERSION_CODE=2 gradle assembleDebug
+      - name: Build the Stable coexistence fixture
+        run: |
+          stable="$RUNNER_TEMP/stable"
+          git fetch --depth=1 origin 011f02f9be346c58414f0a0a868e7acdd4692297
+          git worktree add --detach "$stable" FETCH_HEAD
+          cp app/src/main/assets/runtime-*.rootfs app/src/main/assets/cloudflared-*.bin app/src/main/assets/ftp-ca.pem "$stable/app/src/main/assets/"
+          cp -R app/src/main/jniLibs "$stable/app/src/main/"
+          (cd "$stable" && VERSION_CODE=2 gradle assembleDebug)
+          cp "$stable/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/stable-debug.apk"
+          echo "STABLE_APK=$RUNNER_TEMP/stable-debug.apk" >> "$GITHUB_ENV"
+      - run: VERSION_CODE=3 gradle assembleDebug
       - name: Verify both runners are packaged
         run: |
           apk=app/build/outputs/apk/debug/app-debug.apk
@@ -203,28 +224,28 @@ jobs:
           umask 077
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$SIGNING_FILE"
           ANDROID_ABIS=arm64-v8a gradle -Dorg.gradle.jvmargs=-Xmx2g --max-workers=2 assembleRelease
-          cp app/build/outputs/apk/release/app-release.apk rust-web-server.apk
+          cp app/build/outputs/apk/release/app-release.apk rust-web-server-advanced.apk
           build_tools="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)"
-          "$build_tools" verify rust-web-server.apk
-          "$(dirname "$build_tools")/aapt" dump badging rust-web-server.apk > "$RUNNER_TEMP/rust-badging.txt"
-          grep -F "package: name='dev.localweb.server.rust'" "$RUNNER_TEMP/rust-badging.txt"
-          # Use the recent stable Rust releases only, newest version first.
+          "$build_tools" verify rust-web-server-advanced.apk
+          "$(dirname "$build_tools")/aapt" dump badging rust-web-server-advanced.apk > "$RUNNER_TEMP/rust-badging.txt"
+          grep -F "package: name='dev.localweb.server.rust.advanced'" "$RUNNER_TEMP/rust-badging.txt"
+          # Use the recent published Advanced releases only, newest version first.
           # Verify every downloaded base against GitHub's asset digest.
           mkdir -p "$RUNNER_TEMP/apk-bases"
-          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq add > "$RUNNER_TEMP/releases.json"
           jq -r --arg tag "$RELEASE_TAG" '
             [.[] | select(.draft == false and .prerelease == false)
-              | select(.tag_name | test("^rust-v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+              | select(.tag_name | test("^rust-advanced-v[0-9]+\\.[0-9]+\\.[0-9]+$"))
               | select(.tag_name != $tag)
-              | {tag: .tag_name, version: (.tag_name[6:] | split(".") | map(tonumber)),
-                 asset: (.assets[] | select(.name == "rust-web-server.apk" and
+              | {tag: .tag_name, version: (.tag_name | ltrimstr("rust-advanced-v") | split(".") | map(tonumber)),
+                 asset: (.assets[] | select(.name == "rust-web-server-advanced.apk" and
                    (.digest // "" | test("^sha256:[0-9a-fA-F]{64}$"))))}]
             | sort_by(.version) | reverse | .[:5][] | [.tag, .asset.digest] | @tsv
           ' "$RUNNER_TEMP/releases.json" > "$RUNNER_TEMP/apk-bases.tsv"
           base_args=()
           while IFS=$'\t' read -r tag digest; do
             base="$RUNNER_TEMP/apk-bases/$tag.apk"
-            if gh release download "$tag" --pattern rust-web-server.apk --output "$base" &&
+            if gh release download "$tag" --pattern rust-web-server-advanced.apk --output "$base" &&
                printf '%s  %s\n' "${digest#sha256:}" "$base" | sha256sum -c - ; then
               base_args+=(--base "$base")
             else
@@ -232,11 +253,11 @@ jobs:
             fi
           done < "$RUNNER_TEMP/apk-bases.tsv"
           python3 tools/delta.py --self-test
-          python3 tools/delta.py rust-web-server.apk "$VERSION_CODE" "${base_args[@]}"
+          python3 tools/delta.py rust-web-server-advanced.apk "$VERSION_CODE" "${base_args[@]}"
           shopt -s nullglob
           patches=(update-*.delta.gz)
           if [[ -f update.delta.gz ]]; then patches+=(update.delta.gz); fi
-          gh release upload "$RELEASE_TAG" rust-web-server.apk update.json "${patches[@]}" --clobber
+          gh release upload "$RELEASE_TAG" rust-web-server-advanced.apk update.json "${patches[@]}" --clobber
 
   ftp-transfer:
     runs-on: ubuntu-latest

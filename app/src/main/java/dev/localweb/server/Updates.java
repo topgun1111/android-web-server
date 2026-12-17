@@ -18,8 +18,11 @@ import java.util.zip.GZIPInputStream;
 
 final class Updates {
     private static final String REPOSITORY = "topgun1111/android-web-server";
-    private static final String RELEASES = "https://api.github.com/repos/" + REPOSITORY + "/releases?per_page=30";
-    private static final String APK = "rust-web-server.apk";
+    private static final String RELEASES = "https://api.github.com/repos/" + REPOSITORY + "/releases";
+    // Stable and Advanced share the repository's chronological release feed.
+    // Search up to 1,000 releases; a short page means the feed is exhausted.
+    private static final int RELEASE_PAGE_SIZE = 100, MAX_RELEASE_PAGES = 10;
+    private static final String APK = AdvancedReleaseChannel.APK;
     private static final long MAX_APK = 250_000_000L;
 
     interface Progress {
@@ -37,7 +40,7 @@ final class Updates {
             this.plan = plan; this.patch = patch; this.installedName = installedName;
             this.installedCode = installedCode; this.installedHash = installedHash;
         }
-        String latestName() { return plan.tag.substring("rust-".length()); }
+        String latestName() { return AdvancedReleaseChannel.versionLabel(plan.tag); }
         long latestCode() { return plan.version; }
         boolean available() { return plan.version > installedCode; }
         boolean partial() { return available() && patch != null; }
@@ -69,6 +72,7 @@ final class Updates {
         final JSONObject manifest;
         Plan(JSONObject release, JSONObject manifest) throws Exception {
             tag = release.getString("tag_name");
+            if (!AdvancedReleaseChannel.accepts(tag)) throw new IOException("Advanced sürüm etiketi geçersiz.");
             assets = "https://github.com/" + REPOSITORY + "/releases/download/" + tag + "/";
             hash = manifest.getString("sha256");
             size = manifest.getLong("size");
@@ -136,8 +140,10 @@ final class Updates {
 
     static Offer check(Context context, Progress progress) throws Exception {
         progress.report("GitHub sürümleri kontrol ediliyor…");
-        JSONObject release = findRustRelease();
-        if (release == null) throw new IOException("Yayınlanmış Rust sürümü bulunamadı.");
+        if (!AdvancedReleaseChannel.PACKAGE_ID.equals(context.getPackageName()))
+            throw new IOException("Advanced uygulama kimliği geçersiz.");
+        JSONObject release = findAdvancedRelease();
+        if (release == null) throw new IOException("Yayınlanmış Advanced sürümü bulunamadı.");
         PackageInfo current = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
         String tag = release.getString("tag_name");
         String assets = "https://github.com/" + REPOSITORY + "/releases/download/" + tag + "/";
@@ -299,7 +305,8 @@ final class Updates {
         PackageManager pm = context.getPackageManager();
         PackageInfo installed = pm.getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNATURES);
         PackageInfo candidate = pm.getPackageArchiveInfo(apk.getPath(), PackageManager.GET_SIGNATURES);
-        if (candidate == null || !context.getPackageName().equals(candidate.packageName) ||
+        if (candidate == null || !AdvancedReleaseChannel.PACKAGE_ID.equals(context.getPackageName()) ||
+                !AdvancedReleaseChannel.PACKAGE_ID.equals(candidate.packageName) ||
                 version(candidate) != plan.version || version(candidate) <= version(installed) ||
                 !sameSignatures(installed.signatures, candidate.signatures))
             throw new IOException("APK kimliği, sürümü veya imzası uyuşmuyor.");
@@ -310,46 +317,43 @@ final class Updates {
                 new HashSet<>(Arrays.asList(a)).equals(new HashSet<>(Arrays.asList(b)));
     }
 
-    private static JSONObject findRustRelease() throws Exception {
-        JSONArray releases = new JSONArray(new String(readBytes(RELEASES, 8 * 1024 * 1024), "UTF-8"));
+    private static JSONObject findAdvancedRelease() throws Exception {
         JSONObject best = null;
         String bestTag = null;
-        for (int i = 0; i < releases.length(); i++) {
-            JSONObject release = releases.getJSONObject(i);
-            String tag = release.optString("tag_name");
-            if (release.optBoolean("draft") || release.optBoolean("prerelease")
-                    || !tag.matches("rust-v[0-9]+\\.[0-9]+\\.[0-9]+")) continue;
-            JSONArray assets = release.getJSONArray("assets");
-            boolean hasApk = false, hasManifest = false;
-            for (int j = 0; j < assets.length(); j++) {
-                String name = assets.getJSONObject(j).optString("name");
-                hasApk |= name.equals(APK);
-                hasManifest |= name.equals("update.json");
+        for (int page = 1; page <= MAX_RELEASE_PAGES; page++) {
+            String url = RELEASES + "?per_page=" + RELEASE_PAGE_SIZE + "&page=" + page;
+            JSONArray releases = new JSONArray(new String(readBytes(url, 8 * 1024 * 1024), "UTF-8"));
+            for (int i = 0; i < releases.length(); i++) {
+                JSONObject release = releases.getJSONObject(i);
+                String tag = release.optString("tag_name");
+                if (release.optBoolean("draft") || release.optBoolean("prerelease")
+                        || !AdvancedReleaseChannel.accepts(tag)) continue;
+                JSONArray assets = release.getJSONArray("assets");
+                boolean hasApk = false, hasManifest = false;
+                for (int j = 0; j < assets.length(); j++) {
+                    String name = assets.getJSONObject(j).optString("name");
+                    hasApk |= name.equals(APK);
+                    hasManifest |= name.equals("update.json");
+                }
+                if (hasApk && hasManifest && (bestTag == null || compareTags(tag, bestTag) > 0)) {
+                    best = release;
+                    bestTag = tag;
+                }
             }
-            if (hasApk && hasManifest && (bestTag == null || compareTags(tag, bestTag) > 0)) {
-                best = release;
-                bestTag = tag;
-            }
+            if (releases.length() < RELEASE_PAGE_SIZE) break;
         }
         return best;
     }
 
-    // The API lists releases chronologically, not by numeric version.
     static int compareTags(String left, String right) {
-        String[] a = left.substring("rust-v".length()).split("\\.");
-        String[] b = right.substring("rust-v".length()).split("\\.");
-        for (int i = 0; i < 3; i++) {
-            int comparison = new java.math.BigInteger(a[i]).compareTo(new java.math.BigInteger(b[i]));
-            if (comparison != 0) return comparison;
-        }
-        return 0;
+        return AdvancedReleaseChannel.compareTags(left, right);
     }
 
     private static HttpURLConnection connect(String url) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
         connection.setConnectTimeout(15000);
         connection.setReadTimeout(30000);
-        connection.setRequestProperty("User-Agent", "Android-Web-Server");
+        connection.setRequestProperty("User-Agent", "Rust-Web-Server-Advanced");
         return connection;
     }
 

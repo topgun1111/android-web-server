@@ -10,7 +10,7 @@ internal static class GitHubNetwork
     {
         var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = redirects })
             { Timeout = timeout };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("Rust-Web-Server");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("Rust-Web-Server-Advanced");
         return client;
     }
 

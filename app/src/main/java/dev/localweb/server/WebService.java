@@ -9,7 +9,7 @@ import java.net.ServerSocket;
 import java.util.*;
 
 public final class WebService extends Service {
-    private static final int FIRST_PORT = 8080;
+    static final int FIRST_PORT = 8090;
     static volatile int port;
     static volatile boolean ready;
     static volatile boolean active;
@@ -28,9 +28,9 @@ public final class WebService extends Service {
         status = "PHP hazırlanıyor…";
         Diagnostics.add("Sunucuyu başlatma isteği");
         NotificationManager manager = getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel("server", "Web sunucusu", NotificationManager.IMPORTANCE_LOW));
+        manager.createNotificationChannel(new NotificationChannel("server", getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-        startForeground(1, new Notification.Builder(this, "server").setContentTitle("Android Web Server")
+        startForeground(1, new Notification.Builder(this, "server").setContentTitle(getString(R.string.app_name))
                 .setContentText("PHP hazırlanıyor…").setSmallIcon(android.R.drawable.stat_notify_sync)
                 .setContentIntent(open).setOngoing(true).build());
         WORK.execute(() -> runServer(id));
@@ -87,7 +87,7 @@ public final class WebService extends Service {
                         Diagnostics.add("PHP dinlemeye başladı");
                         NotificationManager manager = getSystemService(NotificationManager.class);
                         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-                        manager.notify(1, new Notification.Builder(this, "server").setContentTitle("Android Web Server")
+                        manager.notify(1, new Notification.Builder(this, "server").setContentTitle(getString(R.string.app_name))
                                 .setContentText(status).setSmallIcon(android.R.drawable.stat_notify_sync)
                                 .setContentIntent(open).setOngoing(true).build());
                     } else if (line.contains("[AWS] ")) {
@@ -136,7 +136,7 @@ public final class WebService extends Service {
                 // Another server may already be running on this device.
             }
         }
-        throw new IOException("8080–8089 arası bağlantı noktaları dolu.");
+        throw new IOException(FIRST_PORT + "–" + (FIRST_PORT + 9) + " arası bağlantı noktaları dolu.");
     }
 
     @Override public synchronized void onDestroy() {
