@@ -17,13 +17,13 @@ Legend: I = implementation staged, V = verified by execution, P = pending. A pha
 
 | Phase | Scope | Implementation | Verification |
 |---|---|---|---|
-| S1 | Timing, metrics, benchmark | I | P |
-| S2 | Safe gzip/Brotli compression | I | Rust tests passed; runtime pending |
-| S3 | Conditional caching | I | Rust tests passed; runtime pending |
-| S4 | PHP OPcache and worker settings | I | Host Java smoke and runner tests passed; runtime pending |
-| S5 | File/storage path optimization | I | Rust tests passed; storage benchmark pending |
-| S6 | FastCGI streaming, backpressure and memory limits | I | Rust tests passed; packaged runtime pending |
-| S7 | HTTP byte ranges and HEAD | I | Rust tests passed; runtime pending |
+| S1 | Timing, metrics, benchmark | I | Windows benchmark passed; Android and baseline comparison pending |
+| S2 | Safe gzip/Brotli compression | I | Rust and Windows runtime tests passed; Android pending |
+| S3 | Conditional caching | I | Rust and Windows runtime tests passed; Android pending |
+| S4 | PHP OPcache and worker settings | I | Host Java smoke, runner and Windows OPcache tests passed; Android pending |
+| S5 | File/storage path optimization | I | Rust tests and Windows runtime passed; Android storage comparison pending |
+| S6 | FastCGI streaming, backpressure and memory limits | I | Rust and packaged Windows tests passed; Android pending |
+| S7 | HTTP byte ranges and HEAD | I | Rust and Windows runtime tests passed; Android pending |
 | S8 | Optional Eco/Balanced/Performance profiles | I | Host Java smoke passed; UI/runtime pending |
 
 ### S1 — benchmark and telemetry
@@ -125,3 +125,5 @@ Push this implementation checkpoint and audit without release marker to Advanced
 
 - Observed from live CI logs before the job finished. Windows LAN, legacy mode, desktop and shutdown assertions must still be confirmed from final job conclusion. Latest run 50382165879 adds fixed-baseline measurement. Do not claim the CSS savings translate directly to page-load gains.
 - Update: Windows job 155436009029 subsequently completed SUCCESS, including packaged default/LAN/legacy/desktop checks. Actual fixed-baseline comparison and final publication packaging still pending on the third run; Android emulator remains the other blocker.
+
+- Latest status on 2026-12-18: third run 50382165879 Android-engine/FTP/release-plan GREEN; its Windows and Android jobs are still running. Second run 50381691524 Windows GREEN, Android emulator running. Resume by checking these jobs; if no failures, wait for third run comparison and profile checks, then perform release gates. No intermediate download.
