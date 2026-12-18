@@ -9,8 +9,10 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $engine = Join-Path $repo 'target\release\web-server-windows.exe'
 $php = Join-Path $PhpDirectory 'php.exe'
+# Rust motoru PHP sayfalarını php-cgi.exe işçileriyle çalıştırır.
+$phpCgi = Join-Path $PhpDirectory 'php-cgi.exe'
 $license = Join-Path $PhpDirectory 'license.txt'
-foreach ($file in @($engine, $php, $license)) {
+foreach ($file in @($engine, $php, $phpCgi, $license)) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
         throw "Missing required package input: $file"
     }

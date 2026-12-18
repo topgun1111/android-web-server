@@ -12,6 +12,31 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 
+def child_processes(pid):
+    """(pid, name) of the runner's direct children (Windows, via CIM)."""
+    command = (f"Get-CimInstance Win32_Process -Filter 'ParentProcessId={pid}' | "
+               "ForEach-Object { \"$($_.ProcessId) $($_.Name)\" }")
+    output = subprocess.check_output(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                                     text=True, timeout=30)
+    return [(int(pid), name) for pid, name in (line.split(" ", 1) for line in output.split("\n") if line.strip())]
+
+
+def wait_gone(pids, seconds=10):
+    """True when none of the given processes is still running."""
+    deadline = time.monotonic() + seconds
+    while True:
+        command = "Get-Process -Id {} -ErrorAction SilentlyContinue | ForEach-Object Id".format(
+            ",".join(str(p) for p in pids))
+        alive = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                               capture_output=True, text=True, timeout=30).stdout.split()
+        if not alive:
+            return True
+        if time.monotonic() >= deadline:
+            print("Still running:", alive, flush=True)
+            return False
+        time.sleep(0.5)
+
+
 def main():
     executable = Path(os.environ.get("SERVER_EXE", "target/debug/web-server-windows.exe")).resolve()
     php = os.environ.get("SERVER_PHP") or shutil.which("php")
@@ -50,6 +75,11 @@ def main():
         lan = os.environ.get("SERVER_LAN") == "1"
         if lan:
             command.append("--lan")
+        # Default: Rust engine + php-cgi.exe workers. SERVER_LEGACY=1 checks the old php -S fallback.
+        legacy = os.environ.get("SERVER_LEGACY") == "1"
+        if legacy:
+            command.append("--legacy")
+        expected_child = "php.exe" if legacy else "php-cgi.exe"
         with subprocess.Popen(command, stdin=subprocess.PIPE) as server:
             try:
                 deadline = time.monotonic() + 10
@@ -75,6 +105,13 @@ def main():
                     assert response.read() == b"signed-in"
                 with build_opener().open(address, timeout=2) as response:
                     assert response.read() == b"sign-in"
+                with browser.open(address + "_android_server_check", timeout=2) as response:
+                    assert response.headers.get("X-Android-Web-Server"), "missing readiness header"
+                children = child_processes(server.pid)
+                workers = [pid for pid, name in children if name.lower() == expected_child]
+                assert workers, children
+                if not legacy:
+                    assert len(workers) == 4, children
                 for route, expected in (
                     ("3a/hmwrk/AbCdEf0123456789", b"homework"),
                     ("api/save", b"save"),
@@ -92,9 +129,31 @@ def main():
                 if server.poll() is None:
                     server.communicate(b"\n", timeout=10)
             assert server.returncode == 0
+        assert wait_gone(workers), "PHP workers survived an orderly stop"
         with socket.socket() as probe:
             probe.settimeout(1)
             assert probe.connect_ex(("127.0.0.1", port)) != 0
+
+        # Job Object: a killed runner (Task Manager, crash) must not leave PHP workers behind.
+        with subprocess.Popen(command, stdin=subprocess.PIPE) as server:
+            try:
+                deadline = time.monotonic() + 10
+                while True:
+                    if server.poll() is not None:
+                        raise RuntimeError(f"Launcher exited early with code {server.returncode}")
+                    try:
+                        build_opener().open(address + "_android_server_check", timeout=1).close()
+                        break
+                    except URLError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.1)
+                workers = [pid for pid, name in child_processes(server.pid) if name.lower() == expected_child]
+                assert workers, "no PHP worker found"
+            finally:
+                server.kill()
+                server.wait(timeout=10)
+        assert wait_gone(workers), "PHP workers survived a killed runner"
 
 
 if __name__ == "__main__":

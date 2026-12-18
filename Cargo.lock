@@ -279,6 +279,7 @@ dependencies = [
 name = "web-server-windows"
 version = "0.1.0"
 dependencies = [
+ "tokio",
  "web-server-engine",
 ]
 

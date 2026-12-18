@@ -74,6 +74,10 @@ jobs:
           python tools/rust-windows-smoke.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item Env:SERVER_LAN
+          $env:SERVER_LEGACY = '1'
+          python tools/rust-windows-smoke.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item Env:SERVER_LEGACY
           ./tools/smoke-windows-desktop.ps1 -PackageDirectory $portable
 
       - name: P1.0 Windows PHP-CGI feasibility (test-only)

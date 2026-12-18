@@ -111,6 +111,15 @@ public static class DesktopSmoke {
         }
     } until (-not $online -or [DateTime]::UtcNow -gt $deadline)
     if ($online) { throw 'The desktop Stop button left PHP running.' }
+    # Durdurunca paketteki PHP işçileri (php-cgi.exe / php.exe) kalmamalı.
+    $phpDirectory = [IO.Path]::GetFullPath((Join-Path $PackageDirectory 'php')) + '\'
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    do {
+        $left = @(Get-Process -Name 'php-cgi', 'php' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and $_.Path.StartsWith($phpDirectory, [StringComparison]::OrdinalIgnoreCase) })
+        if ($left.Count -gt 0) { Start-Sleep -Milliseconds 200 }
+    } until ($left.Count -eq 0 -or [DateTime]::UtcNow -gt $deadline)
+    if ($left.Count -gt 0) { throw "The desktop Stop button left PHP processes: $($left.Id -join ', ')" }
     if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(10000)) {
         throw 'The server window did not close normally.'
     }
