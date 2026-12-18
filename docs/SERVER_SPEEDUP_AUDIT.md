@@ -139,3 +139,5 @@ Push this implementation checkpoint and audit without release marker to Advanced
 ### Release checkpoint — 0.2.4
 
 User authorized completion and publication. Release notes committed at 3ca7a1a292989c416dd4025c4ef2f39a30d4f2ec; version bumped to 0.2.4 and publication workflow triggered by 13a6d76e1486869b69d014735ff1e452b9bde949. Release remains unpublished until the workflow verifies signed Android ARM64 APK, Windows installer/portable, update manifests/deltas and all dependent tests. Do not publish manually if a check fails.
+
+- Release run 50384655261 for 0.2.4 created its draft but failed strict rustfmt on three test-only formatting differences. Staging had formatted automatically before checking. Applied the exact CI formatting to http/tests.rs, php/fastcgi.rs and php/pool.rs. No logic changes. Draft 0.2.4 remains unpublished. To avoid targeting an incompatible existing draft, initiated 0.2.5 release at 4350fad53a095b5ec630e6398d4728f6484a5a70. Keep all release gates intact.
