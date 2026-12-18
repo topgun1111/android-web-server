@@ -151,7 +151,8 @@ mod tests {
             .unwrap()
             .local_addr()
             .unwrap();
-        let pool = FastCgiPool::new(FastCgiEndpoint::Tcp(addr), 0, Duration::from_secs(1), 10);
+        // Windows reddedilen bağlantıyı ~2 sn yeniden dener; süre ona göre uzun tutulur.
+        let pool = FastCgiPool::new(FastCgiEndpoint::Tcp(addr), 0, Duration::from_secs(10), 10);
         assert!(matches!(
             pool.handle(request()).await,
             Err(PhpError::Unavailable(_))

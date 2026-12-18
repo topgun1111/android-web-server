@@ -87,12 +87,15 @@ fn resolve_rewritten(path: &str, document_root: &Path, windows: bool) -> Option<
         return None;
     }
 
-    let root_str = normalize(root.to_str()?, windows);
-    let file_str = normalize(file.to_str()?, windows);
+    // Ayırıcı ve büyük/küçük harf kuralı çalışılan işletim sistemine bağlıdır;
+    // `windows` bayrağı yalnızca router.php'nin ek engelleme kurallarını açar.
+    let host_windows = windows || cfg!(windows);
+    let root_str = normalize(root.to_str()?, host_windows);
+    let file_str = normalize(file.to_str()?, host_windows);
     let prefix = format!("{}/", root_str.trim_end_matches('/'));
     let inside = file_str.len() >= prefix.len()
         && file_str.is_char_boundary(prefix.len())
-        && if windows {
+        && if host_windows {
             file_str[..prefix.len()].eq_ignore_ascii_case(&prefix)
         } else {
             file_str.starts_with(&prefix)
