@@ -384,7 +384,8 @@ mod tests {
             probe_strikes: 2,
             ..fast(5)
         };
-        let _ = tokio::time::timeout(Duration::from_millis(300), supervise(&mut set, p)).await;
+        // Windows reddedilen bağlantıyı ~2 sn yeniden dener; yoklamalar orada yavaş biter.
+        let _ = tokio::time::timeout(Duration::from_secs(15), supervise(&mut set, p)).await;
         assert!(starts.load(Ordering::SeqCst) >= 1);
     }
 
