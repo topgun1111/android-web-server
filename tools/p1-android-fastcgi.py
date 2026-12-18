@@ -220,17 +220,28 @@ class Probe:
         self.group = None
 
     def measure_cli_baseline(self):
-        # smoke.py leaves the Advanced CLI server running. Sample its existing isolated
-        # group before launching the candidate, without killing or changing the service.
+        # smoke.py leaves the Advanced CLI server running. Identify only our
+        # own UID; Android ps may abbreviate argv[0] or use a different alias
+        # for nativeLibraryDir. Sampling is diagnostic, not FPM readiness.
+        uid = stdout(run_as("id", "-u"))
+        result = adb("ps -A -o PID,PGID,UID,NAME", check=False)
         groups = set()
-        result = stdout(adb("ps -A -o PID,PGID,ARGS"))
-        runner = self.libs + "/libwebserver_runner.so"
-        for line in result.splitlines()[1:]:
-            fields = line.split(maxsplit=2)
-            if len(fields) == 3 and fields[1].isdigit() and fields[2].startswith(runner + " "):
-                groups.add(int(fields[1]))
-        require(len(groups) == 1, "Could not uniquely identify Advanced CLI baseline group from smoke.py")
-        measure(groups.pop(), "existing idle Advanced CLI baseline")
+        if result.returncode == 0:
+            for line in stdout(result).splitlines()[1:]:
+                fields = line.split(maxsplit=3)
+                if len(fields) != 4 or fields[2] != uid or not fields[1].isdigit():
+                    continue
+                # Linux task names are often truncated to 15 bytes.
+                name = PurePosixPath(fields[3]).name
+                if name in {"libwebserver_runner.so", "libwebserver_ru"}:
+                    groups.add(int(fields[1]))
+        if len(groups) == 1:
+            measure(groups.pop(), "existing idle Advanced CLI baseline")
+        else:
+            # Do not prevent the actual FPM test solely because ps formatting
+            # differs. Explicitly report missing baseline, not a zero sample.
+            print(f"P1 CLI baseline RSS unavailable: found {len(groups)} uniquely owned runner groups; "
+                  "FPM RSS/CPU sample and functional tests continue", flush=True)
 
     def prepare(self):
         # Distinct random directories; do not use the real site or session directory.

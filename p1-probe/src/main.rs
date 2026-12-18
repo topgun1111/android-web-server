@@ -1,6 +1,5 @@
 //! Test-only loopback HTTP -> FastCGI integration. Never packaged in releases.
 //! Fixed synthetic GET fixture; not a web server or a general-purpose proxy.
-use fastcgi_client::{Client, Params, Request as CgiRequest};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Request, Response, StatusCode,
@@ -12,7 +11,7 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use std::{convert::Infallible, error::Error, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     time::timeout,
 };
@@ -85,40 +84,140 @@ impl Config {
     }
 }
 
+// Minimal, bounded protocol adapter for the fixed test fixture, following the
+// FastCGI v1 protocol. No request multiplexing, external hosts, or arbitrary paths.
+// Deliberately separate from production: streaming, general header forwarding,
+// body dispatch, worker supervision and cancellation are still P1.2 tasks.
+fn encode_length(out: &mut Vec<u8>, len: usize) -> Result<()> {
+    if len < 128 {
+        out.push(len as u8);
+    } else {
+        let n = u32::try_from(len)?;
+        if n >= 0x8000_0000 {
+            return Err("FastCGI parameter too long".into());
+        }
+        out.extend_from_slice(&(n | 0x8000_0000).to_be_bytes());
+    }
+    Ok(())
+}
+
+fn record(out: &mut Vec<u8>, kind: u8, content: &[u8]) -> Result<()> {
+    let len = u16::try_from(content.len())?.to_be_bytes();
+    let padding = (8 - content.len() % 8) % 8;
+    out.extend_from_slice(&[1, kind, 0, 1, len[0], len[1], padding as u8, 0]);
+    out.extend_from_slice(content);
+    out.resize(out.len() + padding, 0);
+    Ok(())
+}
+
+fn encode_request(cfg: &Config) -> Result<Vec<u8>> {
+    let pairs = [
+        ("GATEWAY_INTERFACE", "CGI/1.1"),
+        ("SERVER_SOFTWARE", "p1-feasibility-probe"),
+        ("SERVER_PROTOCOL", "HTTP/1.1"),
+        ("REQUEST_METHOD", "GET"),
+        ("SCRIPT_FILENAME", cfg.script.as_str()),
+        ("SCRIPT_NAME", FIXTURE),
+        ("DOCUMENT_ROOT", cfg.document_root.as_str()),
+        ("DOCUMENT_URI", FIXTURE),
+        ("REQUEST_URI", FIXTURE),
+        ("QUERY_STRING", ""),
+        ("REMOTE_ADDR", "127.0.0.1"),
+        ("REMOTE_PORT", "12345"),
+        ("SERVER_ADDR", "127.0.0.1"),
+        ("SERVER_PORT", "80"),
+        ("SERVER_NAME", "localhost"),
+        ("CONTENT_LENGTH", "0"),
+        ("REDIRECT_STATUS", "200"),
+    ];
+    let mut params = Vec::new();
+    for (name, value) in pairs {
+        encode_length(&mut params, name.len())?;
+        encode_length(&mut params, value.len())?;
+        params.extend_from_slice(name.as_bytes());
+        params.extend_from_slice(value.as_bytes());
+    }
+    let mut wire = Vec::new();
+    record(&mut wire, 1, &[0, 1, 0, 0, 0, 0, 0, 0])?;
+    for chunk in params.chunks(u16::MAX as usize) {
+        record(&mut wire, 4, chunk)?;
+    }
+    record(&mut wire, 4, &[])?;
+    // One and only one empty STDIN terminator. Sending another can reset
+    // a completed FastCGI connection on Windows.
+    record(&mut wire, 5, &[])?;
+    Ok(wire)
+}
+
+async fn read_response<S: AsyncRead + Unpin>(reader: S) -> Result<Vec<u8>> {
+    let mut reader = reader.take(MAX_WIRE);
+    let mut stdout = Vec::new();
+    let mut stdout_ended = false;
+    loop {
+        let mut header = [0; 8];
+        reader.read_exact(&mut header).await?;
+        if header[0] != 1 || header[2..4] != [0, 1] || header[7] != 0 {
+            return Err("invalid FastCGI response header".into());
+        }
+        let len = u16::from_be_bytes([header[4], header[5]]) as usize;
+        let mut data = vec![0; len + header[6] as usize];
+        reader.read_exact(&mut data).await?;
+        let content = &data[..len];
+        match header[1] {
+            6 if stdout_ended => return Err("STDOUT after terminator".into()),
+            6 if content.is_empty() => stdout_ended = true,
+            6 => stdout.extend_from_slice(content),
+            7 if content.is_empty() => (),
+            7 => return Err("PHP reported FastCGI stderr in probe".into()),
+            // PHP 8.4 can emit END_REQUEST immediately after the last data record.
+            // Treat that valid success marker as completion regardless of empty STDOUT.
+            3 if len == 8 && content[..5] == [0; 5] => return Ok(stdout),
+            3 => return Err("invalid or failed FastCGI END_REQUEST".into()),
+            _ => return Err("unexpected FastCGI response record".into()),
+        }
+    }
+}
+
 async fn request_php<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: S,
+    mut stream: S,
     cfg: &Config,
 ) -> Result<Response<Full<Bytes>>> {
-    let (read, write) = tokio::io::split(stream);
-    // The library's public buffered API is adequate only for this tiny,
-    // trusted fixture. Cap network bytes before the library can allocate.
-    let stream = tokio::io::join(read.take(MAX_WIRE), write);
-    let params = Params::default()
-        .gateway_interface("CGI/1.1")
-        .server_software("p1-feasibility-probe")
-        .server_protocol("HTTP/1.1")
-        .request_method("GET")
-        .script_filename(cfg.script.as_str())
-        .script_name(FIXTURE)
-        .document_root(cfg.document_root.as_str())
-        .document_uri(FIXTURE)
-        .request_uri(FIXTURE)
-        .query_string("")
-        .remote_addr("127.0.0.1")
-        .remote_port(12345)
-        .server_addr("127.0.0.1")
-        .server_port(80)
-        .server_name("localhost")
-        .content_length(0)
-        .custom("REDIRECT_STATUS", "200");
-    let raw = Client::new_tokio(stream)
-        .execute_once(CgiRequest::new_tokio(params, tokio::io::empty()))
-        .await?;
-    if raw.stderr.as_ref().is_some_and(|s| !s.is_empty()) {
-        return Err("PHP reported FastCGI stderr in probe".into());
+    stream.write_all(&encode_request(cfg)?).await?;
+    stream.flush().await?;
+    let raw = read_response(stream).await?;
+    let header_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("missing CGI headers")?;
+    let mut response = Response::builder();
+    let headers = std::str::from_utf8(&raw[..header_end])?;
+    let mut status = StatusCode::OK;
+    let mut content_type = None;
+    for line in headers.split("\r\n") {
+        let (name, value) = line.split_once(':').ok_or("invalid CGI header")?;
+        if name.eq_ignore_ascii_case("status") {
+            status = StatusCode::from_bytes(
+                value
+                    .trim()
+                    .split_whitespace()
+                    .next()
+                    .ok_or("invalid status")?
+                    .as_bytes(),
+            )?;
+        } else if name.eq_ignore_ascii_case("content-type") {
+            if content_type.replace(value.trim()).is_some() {
+                return Err("duplicate CGI content type".into());
+            }
+        }
     }
-    let response: Response<Vec<u8>> = raw.try_into()?;
-    Ok(response.map(|body| Full::new(Bytes::from(body))))
+    // Only the content type and status are relevant for this fixed fixture.
+    // Never forward other unvalidated CGI headers from a test-only proxy.
+    if let Some(value) = content_type {
+        response = response.header("content-type", value);
+    }
+    Ok(response
+        .status(status)
+        .body(Full::new(Bytes::copy_from_slice(&raw[header_end + 4..])))?)
 }
 
 async fn backend(cfg: &Config) -> Result<Response<Full<Bytes>>> {
@@ -274,6 +373,57 @@ mod tests {
             .is_ok()
         );
     }
+    #[test]
+    fn emits_one_stdin_terminator_and_correct_length_encoding() -> Result<()> {
+        let cfg = Config {
+            backend: Backend::Tcp("127.0.0.1:9000".parse()?),
+            script: "/site/rust_probe.php".into(),
+            document_root: "/site".into(),
+        };
+        let wire = encode_request(&cfg)?;
+        let mut pos = 0;
+        let mut kinds = Vec::new();
+        while pos < wire.len() {
+            let h = &wire[pos..pos + 8];
+            let size = u16::from_be_bytes([h[4], h[5]]) as usize;
+            kinds.push((h[1], size));
+            pos += 8 + size + h[6] as usize;
+        }
+        assert_eq!(kinds[0], (1, 8));
+        assert_eq!(kinds[kinds.len() - 2..], [(4, 0), (5, 0)]);
+        assert_eq!(kinds.iter().filter(|(kind, _)| *kind == 5).count(), 1);
+        let mut bytes = Vec::new();
+        encode_length(&mut bytes, 127)?;
+        encode_length(&mut bytes, 128)?;
+        assert_eq!(bytes, [127, 128, 0, 0, 128]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rejects_incomplete_and_wrong_request_id() -> Result<()> {
+        let mut wire = Vec::new();
+        record(&mut wire, 6, b"Content-Type: text/plain\r\n\r\nfixture")?;
+        assert!(read_response(wire.as_slice()).await.is_err());
+        wire[3] = 2;
+        assert!(read_response(wire.as_slice()).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn accepts_php_end_request_without_empty_stdout_and_rejects_oversize() -> Result<()> {
+        let mut wire = Vec::new();
+        record(&mut wire, 6, b"fixture")?;
+        record(&mut wire, 3, &[0; 8])?;
+        assert_eq!(read_response(wire.as_slice()).await?, b"fixture");
+        let mut wire = Vec::new();
+        for _ in 0..3 {
+            record(&mut wire, 6, &vec![0; 65535])?;
+        }
+        record(&mut wire, 3, &[0; 8])?;
+        assert!(read_response(wire.as_slice()).await.is_err());
+        Ok(())
+    }
+
     // A tiny in-process FastCGI responder verifies the real Hyper -> FastCGI
     // round trip on developers' machines without installed PHP.
     async fn fixture<S: AsyncRead + AsyncWrite + Unpin>(mut socket: S) -> Result<()> {
@@ -308,6 +458,13 @@ mod tests {
                 .await?;
             socket.write_all(part).await?;
         }
+        socket.shutdown().await?;
+        let mut extra = [0; 1];
+        assert_eq!(
+            socket.read(&mut extra).await?,
+            0,
+            "unexpected extra request data"
+        );
         Ok(())
     }
 
