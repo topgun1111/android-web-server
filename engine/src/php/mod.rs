@@ -61,3 +61,10 @@ pub type PhpFuture<'a> = Pin<Box<dyn Future<Output = Result<PhpResponse, PhpErro
 pub trait PhpBackend: Send + Sync + 'static {
     fn handle(&self, request: PhpRequest) -> PhpFuture<'_>;
 }
+
+pub mod fastcgi;
+pub mod pool;
+pub mod process;
+
+pub use pool::FastCgiPool;
+pub use process::PhpWorkers;
