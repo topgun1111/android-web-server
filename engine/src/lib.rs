@@ -169,10 +169,13 @@ mod tests {
         let (command, _) = fixture.build(8090).unwrap();
         let args = args(&command);
         assert_eq!(args[0], "-c");
-        assert_eq!(args[1], fixture.dir.join("runtime/rust-web-server.ini"));
+        assert_eq!(
+            args[1],
+            fixture.dir.join("runtime").join("rust-web-server.ini")
+        );
         assert_eq!(args[2], "-d");
         let mut expected = std::ffi::OsString::from("extension_dir=");
-        expected.push(fixture.dir.join("runtime/ext"));
+        expected.push(fixture.dir.join("runtime").join("ext"));
         assert_eq!(args[3], expected);
         assert_eq!(args[4], "-S");
     }
