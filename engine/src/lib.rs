@@ -1,3 +1,8 @@
+pub mod config;
+pub mod http;
+pub mod php;
+pub mod routes;
+
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::Path;

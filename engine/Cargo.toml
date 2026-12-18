@@ -2,3 +2,11 @@
 name = "web-server-engine"
 version = "0.1.0"
 edition = "2021"
+
+[dependencies]
+# Same pinned versions as the P1.0 probe that passed on Windows and Android.
+tokio = { version = "=1.54.2", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time", "fs", "sync", "process", "signal"] }
+hyper = { version = "=1.13.1", features = ["server", "http1"] }
+hyper-util = { version = "=0.1.22", features = ["tokio"] }
+http-body-util = "=0.1.5"
+bytes = "1"
