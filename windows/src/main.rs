@@ -20,7 +20,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err(usage.into()),
     };
     let port = port.to_str().ok_or("expected a numeric port")?.parse()?;
-    let (mut command, address) = native_php(Path::new(php), Path::new(site), port, Path::new(router), bind)?;
+    let (mut command, address) = native_php(
+        Path::new(php),
+        Path::new(site),
+        port,
+        Path::new(router),
+        bind,
+    )?;
     let mut server = Server::start(&mut command)?;
 
     eprintln!("PHP address: http://{address}/ . Press Enter to stop.");

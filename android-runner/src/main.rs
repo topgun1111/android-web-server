@@ -8,9 +8,9 @@ use web_server_engine::Server;
 
 fn run() -> io::Result<ExitCode> {
     let mut args = env::args_os().skip(1);
-    let executable = args
-        .next()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing PHP runtime command"))?;
+    let executable = args.next().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "missing PHP runtime command")
+    })?;
     let mut command = Command::new(executable);
     command.args(args).stdin(Stdio::null());
     // Java starts this runner in a private process group. PRoot and PHP inherit it.

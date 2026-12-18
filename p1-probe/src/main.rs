@@ -198,16 +198,15 @@ async fn request_php<S: AsyncRead + AsyncWrite + Unpin>(
         if name.eq_ignore_ascii_case("status") {
             status = StatusCode::from_bytes(
                 value
-                    .trim()
                     .split_whitespace()
                     .next()
                     .ok_or("invalid status")?
                     .as_bytes(),
             )?;
-        } else if name.eq_ignore_ascii_case("content-type") {
-            if content_type.replace(value.trim()).is_some() {
-                return Err("duplicate CGI content type".into());
-            }
+        } else if name.eq_ignore_ascii_case("content-type")
+            && content_type.replace(value.trim()).is_some()
+        {
+            return Err("duplicate CGI content type".into());
         }
     }
     // Only the content type and status are relevant for this fixed fixture.

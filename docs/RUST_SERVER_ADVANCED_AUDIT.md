@@ -195,7 +195,8 @@ Use existing `.github/workflows/rust-engine.yml` and test tools rather than inve
 |---|---|---|---|---|---|---|
 | 2026-12-17 | AUDIT | Lead + two review agents | 011f02f | This document commit | AUDITED | Read-only source review, no new runtime tests; requirements/gates defined |
 | 2026-12-18 | P1.0 | Lead + Android/Windows spike agents | 686667c | 627d780 | REVIEW | Test-only Rust prototype; CI 67: initial Android-engine and FTP tests pass; Windows synthetic TCP reset and Android baseline diagnostic stop before real PHP probes. No Standard changes. |
-| 2026-12-18 | P1.0 follow-up | Lead | 627d780 | This commit | REVIEW | Replaced faulty FastCGI crate with bounded fixed-fixture probe adapter; six local tests pass; corrected Android baseline lookup; revised platform CI pending. |
+| 2026-12-18 | P1.0 follow-up | Lead | 627d780 | baeb5a0 | REVIEW | Replaced faulty FastCGI crate with bounded fixed-fixture probe adapter; seven local probe tests pass; corrected Android baseline lookup; revised platform CI pending. |
+| 2026-12-18 | P1.0 hygiene | Lead | baeb5a0 | This commit | REVIEW | Section 6 shared-Rust gate now enforced in CI (fmt check, clippy -D warnings, engine tests); fixed rustfmt drift and two probe clippy lints; six engine unit tests for `native_php` command building and `Server` stop. No runtime behaviour change. |
 
 Status vocabulary: NOT STARTED, IN PROGRESS, BLOCKED, REVIEW, VERIFIED, DEFERRED. Update only with actual evidence. Add new discoveries to the relevant phase and ledger rather than creating competing plans. The independent Advanced edition starts at 0.1.0; it is still the PHP CLI server until P1 is accepted. Next action: **verify revised P1.0 platform CI**, resolve any failures and confirm production backend choice, then lead freezes shared contracts and delegates P1 module work.
 
