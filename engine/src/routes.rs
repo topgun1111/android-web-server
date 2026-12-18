@@ -88,8 +88,7 @@ pub(crate) fn resolve_canonical(raw_path: &str, root: &Path, windows: bool) -> R
     if is_blocked(&path, windows) {
         return Route::NotFound;
     }
-    resolve_under_root(rewrite(&path).unwrap_or(&path), root, windows)
-        .unwrap_or(Route::NotFound)
+    resolve_under_root(rewrite(&path).unwrap_or(&path), root, windows).unwrap_or(Route::NotFound)
 }
 
 pub(crate) fn canonical_root(path: &Path) -> Option<PathBuf> {

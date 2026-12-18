@@ -92,3 +92,11 @@ Push this implementation checkpoint and audit without release marker to Advanced
 - Implementation commit: `65a2c2ffcaac53fcbca48800ad1b74192bcfb562` — successfully pushed to Advanced.
 - Verification workflow: [run 50381010199](https://github.com/topgun1111/android-web-server/actions/runs/50381010199), queued at checkpoint. No release requested.
 - Resume by reading that run’s jobs and logs. Fix the first real failure, record evidence in this file, and continue from the existing implementation. All source changes are preserved remotely; no user download or testing is required now.
+
+### Integration checkpoint — first CI findings
+
+- Run 50381010199 Windows job 155433595364: Cargo --locked workspace tests passed (86 executed), release-mode Windows engine compiled; portable packaging and compatibility checks passed up to the first live HTTP startup. Runtime smoke failed because a one-second connection timeout escaped the readiness retry loop (READY logged ~1.15 seconds after STARTING). Fixed the harness to retry TimeoutError/URLError with a bounded 20-second startup deadline, rather than treating timeout as success. Added a real PHP-CGI OPcache status assertion.
+- Linux/android-engine job 155433435344: formatting succeeded after workflow canonical formatting step, then Clippy failed on eight warnings (one is_multiple_of and seven ok-expect). Applied the canonical Rust formatting patch emitted by CI and corrected the eight warnings. Rerun still required.
+- S2: inspect all Cache-Control headers and refuse malformed/contradictory values; added regression test for multiple fields containing private/no-store/no-cache/no-transform. S5: emulator smoke now executes identical benchmark fixtures in both shared and app-private storage, preserving direct edits.
+- Android app job 155433595096 still executing runtime preparation when checked. FTP and release-plan completed successfully; no release requested. Local Python compile and diff whitespace checks passed after fixes.
+- Next: push non-publishing second checkpoint, inspect new run, fix any real runtime or lint issue, compare benchmark results with baseline. Windows real HTTP benchmark and Android app/emulator verification remain unverified.

@@ -1,10 +1,13 @@
 //! Bounded PHP backend: at most `max_in_flight` FastCGI requests at once, whole request under one deadline.
-use super::{fastcgi, PhpBody, PhpBackend, PhpError, PhpFuture, PhpRequest, PhpStreamFuture, PhpStreamResponse};
+use super::{
+    fastcgi, PhpBackend, PhpBody, PhpError, PhpFuture, PhpRequest, PhpStreamFuture,
+    PhpStreamResponse,
+};
 use crate::config::FastCgiEndpoint;
-use std::time::Duration;
 use std::sync::Arc;
-use tokio::time::Instant;
+use std::time::Duration;
 use tokio::sync::Semaphore;
+use tokio::time::Instant;
 
 pub struct FastCgiPool {
     endpoint: FastCgiEndpoint,
@@ -42,7 +45,8 @@ impl FastCgiPool {
     ) -> Result<PhpStreamResponse, PhpError> {
         let begin = Instant::now();
         let permit = tokio::time::timeout_at(deadline, self.permits.clone().acquire_owned())
-            .await.map_err(|_| PhpError::Timeout)?
+            .await
+            .map_err(|_| PhpError::Timeout)?
             .map_err(|_| PhpError::Unavailable("pool closed".into()))?;
         let queued = begin.elapsed();
         if queued >= Duration::from_millis(50) {
@@ -50,8 +54,13 @@ impl FastCgiPool {
         }
         let head = request.method.eq_ignore_ascii_case("HEAD");
         let mut response = fastcgi::send_request_stream(
-            self.endpoint.clone(), request, self.max_response_bytes, deadline, Arc::new(permit)
-        ).await?;
+            self.endpoint.clone(),
+            request,
+            self.max_response_bytes,
+            deadline,
+            Arc::new(permit),
+        )
+        .await?;
         // Hyper suppresses HEAD, 204 and 304 response bodies. Finish the FastCGI
         // transaction normally instead of aborting the PHP script prematurely, but
         // discard each chunk rather than buffering it. Compute HEAD metadata ourselves.
@@ -78,7 +87,6 @@ impl PhpBackend for FastCgiPool {
     fn handle_stream(&self, request: PhpRequest) -> PhpStreamFuture<'_> {
         Box::pin(self.handle_stream_until(request, Instant::now() + self.timeout))
     }
-
 
     fn handle(&self, request: PhpRequest) -> PhpFuture<'_> {
         Box::pin(async move {
@@ -180,18 +188,23 @@ mod tests {
     async fn streaming_lease_stays_held_until_body_is_consumed() {
         let (endpoint, _) = slow_server(Duration::from_millis(10)).await;
         let pool = FastCgiPool::new(endpoint, 1, Duration::from_secs(5), 1024);
-        let mut first = pool.handle_stream(request()).await.ok().expect("first response");
+        let mut first = pool
+            .handle_stream(request())
+            .await
+            .expect("first response");
         assert_eq!(pool.available(), 0);
         let mut second = pool.handle_stream(request());
         // Even after the worker has sent a small complete response, an unconsumed
         // stream still owns the admission lease.
-        assert!(tokio::time::timeout(Duration::from_millis(50), &mut second).await.is_err());
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut second)
+            .await
+            .is_err());
         let mut data = Vec::new();
         while let Some(chunk) = std::future::poll_fn(|cx| first.body.poll_chunk(cx)).await {
             data.extend_from_slice(&chunk.unwrap());
         }
         assert_eq!(data, b"ok");
-        let mut second = second.await.ok().expect("second response");
+        let mut second = second.await.expect("second response");
         while let Some(chunk) = std::future::poll_fn(|cx| second.body.poll_chunk(cx)).await {
             chunk.unwrap();
         }
@@ -204,7 +217,7 @@ mod tests {
         let pool = FastCgiPool::new(endpoint, 1, Duration::from_secs(5), 1024);
         let mut req = request();
         req.method = "HEAD".into();
-        let response = pool.handle_stream(req).await.ok().expect("HEAD response");
+        let response = pool.handle_stream(req).await.expect("HEAD response");
         assert!(response.body.is_end_stream());
         assert_eq!(response.head_content_length, Some(2));
         assert_eq!(pool.available(), 1);

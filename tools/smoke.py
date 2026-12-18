@@ -196,6 +196,12 @@ subprocess.run(["adb", "shell", "-T", f"run-as {PACKAGE} tee shared_prefs/site-l
 open_app(PACKAGE)
 start_site(b"external-OK")
 assert adb("shell", "cat", external + "/write.txt").strip() == "direct"
+for name, contents in (("bench.css", CSS.encode()), ("bench.php", PHP.encode()),
+                       ("bench-public.php", PUBLIC_PHP.encode()), ("bench.pdf", MEDIA)):
+    subprocess.run(["adb", "shell", "-T", f"tee {external}/{name} >/dev/null"],
+                   input=contents, check=True)
+print("PERFORMANCE STORAGE shared", flush=True)
+benchmark("http://127.0.0.1:8090")
 stop_site()
 tap("Site")
 tap("Site klasörünü seç")
@@ -281,6 +287,7 @@ assert "POST portal HTTP 302" in report and "POST portal HTTP 401" in report, "M
 assert "fixture-only" not in report, "Submitted password leaked"
 tap("Kopyala")
 tap("Kapat")
+print("PERFORMANCE STORAGE app-private", flush=True)
 benchmark("http://127.0.0.1:8090")
 # This tests execution in Android/PRoot without creating a tunnel or using real credentials.
 tap("Site")

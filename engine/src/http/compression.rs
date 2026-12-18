@@ -29,7 +29,10 @@ impl Encoding {
 
 pub(super) fn eligible(content_type: &str, length: u64) -> bool {
     (MIN_COMPRESS_BYTES..=MAX_COMPRESS_BYTES).contains(&length)
-        && matches!(content_type, "text/css" | "text/javascript" | "image/svg+xml")
+        && matches!(
+            content_type,
+            "text/css" | "text/javascript" | "image/svg+xml"
+        )
 }
 
 /// Parse explicit q-values before wildcard defaults. Identity is acceptable by default,
@@ -89,7 +92,9 @@ impl Preferences {
     }
 
     pub(super) fn select(self, can_compress: bool) -> Option<Encoding> {
-        let mut chosen = self.identity_allowed().then_some((Encoding::Identity, self.identity));
+        let mut chosen = self
+            .identity_allowed()
+            .then_some((Encoding::Identity, self.identity));
         if can_compress {
             // Prefer Brotli, then gzip, on equal quality values. Both use fast levels.
             for (encoding, q) in [(Encoding::Gzip, self.gzip), (Encoding::Brotli, self.brotli)] {
@@ -129,7 +134,15 @@ pub(super) async fn compress_public_bytes(
 ) -> Option<(Encoding, Bytes)> {
     let media_type = content_type.split(';').next()?.trim();
     if !(MIN_COMPRESS_BYTES..=MAX_COMPRESS_BYTES).contains(&(plain.len() as u64))
-        || !matches!(media_type, "text/html" | "text/plain" | "text/css" | "text/javascript" | "application/json" | "image/svg+xml")
+        || !matches!(
+            media_type,
+            "text/html"
+                | "text/plain"
+                | "text/css"
+                | "text/javascript"
+                | "application/json"
+                | "image/svg+xml"
+        )
     {
         return None;
     }
@@ -157,7 +170,10 @@ mod tests {
 
     fn choose(value: &str, eligible: bool) -> Option<Encoding> {
         let mut headers = HeaderMap::new();
-        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_str(value).unwrap());
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_str(value).unwrap(),
+        );
         preferences(&headers).select(eligible)
     }
 
@@ -169,7 +185,10 @@ mod tests {
         assert_eq!(choose("*;q=0, gzip", true), Some(Encoding::Gzip));
         assert_eq!(choose("identity;q=0, gzip", false), None);
         assert_eq!(choose("*;q=0", true), None);
-        assert_eq!(preferences(&HeaderMap::new()).select(true), Some(Encoding::Identity));
+        assert_eq!(
+            preferences(&HeaderMap::new()).select(true),
+            Some(Encoding::Identity)
+        );
         assert!(!eligible("text/html; charset=utf-8", 4096));
         assert!(!eligible("image/jpeg", 4096));
         assert!(!eligible("text/css", MAX_COMPRESS_BYTES + 1));
@@ -184,10 +203,14 @@ mod tests {
             let mut output = Vec::new();
             match encoding {
                 Encoding::Gzip => {
-                    flate2::read::GzDecoder::new(&data[..]).read_to_end(&mut output).unwrap();
+                    flate2::read::GzDecoder::new(&data[..])
+                        .read_to_end(&mut output)
+                        .unwrap();
                 }
                 Encoding::Brotli => {
-                    brotli::Decompressor::new(&data[..], 4096).read_to_end(&mut output).unwrap();
+                    brotli::Decompressor::new(&data[..], 4096)
+                        .read_to_end(&mut output)
+                        .unwrap();
                 }
                 Encoding::Identity => unreachable!(),
             }

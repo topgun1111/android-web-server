@@ -53,6 +53,10 @@ def main():
         (root / "save.php").write_text("<?php echo 'save';", encoding="utf-8")
         (root / "style.css").write_text("body {}", encoding="utf-8")
         provision(root)
+        (root / "bench-opcache.php").write_text(
+            "<?php $s = function_exists('opcache_get_status') ? opcache_get_status(false) : false; "
+            "echo ($s && $s['opcache_enabled']) ? 'enabled' : 'unavailable';",
+            encoding="utf-8")
         (root / "index.php").write_text(
             "<?php\n"
             "if (!extension_loaded('mbstring') || !extension_loaded('mysqli') || !extension_loaded('zip')) { http_response_code(500); exit; }\n"
@@ -84,7 +88,7 @@ def main():
         expected_child = "php.exe" if legacy else "php-cgi.exe"
         with subprocess.Popen(command, stdin=subprocess.PIPE) as server:
             try:
-                deadline = time.monotonic() + 10
+                deadline = time.monotonic() + 20
                 while True:
                     if server.poll() is not None:
                         raise RuntimeError(f"Launcher exited early with code {server.returncode}")
@@ -94,7 +98,7 @@ def main():
                         break
                     except HTTPError:
                         raise
-                    except URLError:
+                    except (URLError, TimeoutError):
                         if time.monotonic() >= deadline:
                             raise
                         time.sleep(0.1)
@@ -110,6 +114,8 @@ def main():
                 with browser.open(address + "_android_server_check", timeout=2) as response:
                     assert response.headers.get("X-Android-Web-Server"), "missing readiness header"
                 if not legacy and not lan:
+                    with build_opener().open(address + "bench-opcache.php", timeout=5) as response:
+                        assert response.read() == b"enabled", "Windows CGI OPcache unavailable"
                     benchmark(address)
                 children = child_processes(server.pid)
                 workers = [pid for pid, name in children if name.lower() == expected_child]
@@ -141,14 +147,14 @@ def main():
         # Job Object: a killed runner (Task Manager, crash) must not leave PHP workers behind.
         with subprocess.Popen(command, stdin=subprocess.PIPE) as server:
             try:
-                deadline = time.monotonic() + 10
+                deadline = time.monotonic() + 20
                 while True:
                     if server.poll() is not None:
                         raise RuntimeError(f"Launcher exited early with code {server.returncode}")
                     try:
                         build_opener().open(address + "_android_server_check", timeout=1).close()
                         break
-                    except URLError:
+                    except (URLError, TimeoutError):
                         if time.monotonic() >= deadline:
                             raise
                         time.sleep(0.1)

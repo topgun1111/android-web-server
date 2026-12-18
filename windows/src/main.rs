@@ -536,10 +536,14 @@ impl WorkerBackend {
     }
 
     /// Shared worker selection for buffered tools and production streaming.
-    async fn acquire_worker(&self, deadline: Instant) -> Result<(Arc<FastCgiPool>, Lease), PhpError> {
+    async fn acquire_worker(
+        &self,
+        deadline: Instant,
+    ) -> Result<(Arc<FastCgiPool>, Lease), PhpError> {
         let begin = Instant::now();
         let permit = tokio::time::timeout_at(deadline, self.permits.clone().acquire_owned())
-            .await.map_err(|_| PhpError::Timeout)?
+            .await
+            .map_err(|_| PhpError::Timeout)?
             .map_err(|_| PhpError::Unavailable("pool closed".into()))?;
         let queued = begin.elapsed();
         if queued >= Duration::from_millis(50) {
@@ -548,7 +552,9 @@ impl WorkerBackend {
         // İzin alındıysa en az bir işçi boştadır. Sıra ile seç ki yük dağılsın;
         // yeniden başlatılan işçiler yalnızca başka boş işçi yoksa seçilir.
         let index = {
-            let mut idle = self.idle.lock()
+            let mut idle = self
+                .idle
+                .lock()
                 .map_err(|_| PhpError::Unavailable("worker list poisoned".into()))?;
             if idle.is_empty() {
                 return Err(PhpError::Unavailable("no idle worker".into()));
@@ -557,11 +563,20 @@ impl WorkerBackend {
                 .filter(|&i| self.slot(idle[i]).is_some_and(|(_, up)| up))
                 .collect();
             let turn = self.next.fetch_add(1, Ordering::Relaxed);
-            let position = if up.is_empty() { turn % idle.len() } else { up[turn % up.len()] };
+            let position = if up.is_empty() {
+                turn % idle.len()
+            } else {
+                up[turn % up.len()]
+            };
             idle.swap_remove(position)
         };
-        let lease = Lease { idle: self.idle.clone(), index, _permit: permit };
-        let (pool, up) = self.slot(index)
+        let lease = Lease {
+            idle: self.idle.clone(),
+            index,
+            _permit: permit,
+        };
+        let (pool, up) = self
+            .slot(index)
             .ok_or_else(|| PhpError::Unavailable("worker slot poisoned".into()))?;
         if !up {
             return Err(PhpError::Unavailable("PHP worker restarting".into()));
@@ -597,7 +612,8 @@ impl PhpBackend for WorkerBackend {
             let deadline = Instant::now() + self.timeout;
             let (pool, _lease) = self.acquire_worker(deadline).await?;
             tokio::time::timeout_at(deadline, pool.handle(request))
-                .await.map_err(|_| PhpError::Timeout)?
+                .await
+                .map_err(|_| PhpError::Timeout)?
         })
     }
 

@@ -54,13 +54,19 @@ async fn get(addr: std::net::SocketAddr, raw: &str) -> String {
         return String::from_utf8_lossy(&out).into_owned();
     };
     let head = String::from_utf8_lossy(&out[..split + 4]);
-    if !head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+    if !head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
         return String::from_utf8_lossy(&out).into_owned();
     }
     let mut body = &out[split + 4..];
     let mut decoded = Vec::new();
     loop {
-        let end = body.windows(2).position(|w| w == b"\r\n").expect("chunk header");
+        let end = body
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .expect("chunk header");
         let length = usize::from_str_radix(std::str::from_utf8(&body[..end]).unwrap(), 16).unwrap();
         if length == 0 {
             break;

@@ -75,12 +75,22 @@ pub struct PhpBody {
 
 impl PhpBody {
     pub fn full(bytes: Bytes) -> Self {
-        Self { inner: PhpBodyKind::Full(bytes), guards: Vec::new() }
+        Self {
+            inner: PhpBodyKind::Full(bytes),
+            guards: Vec::new(),
+        }
     }
 
-    pub(crate) fn streamed(rx: mpsc::Receiver<Bytes>, task: JoinHandle<Result<(), PhpError>>) -> Self {
+    pub(crate) fn streamed(
+        rx: mpsc::Receiver<Bytes>,
+        task: JoinHandle<Result<(), PhpError>>,
+    ) -> Self {
         Self {
-            inner: PhpBodyKind::Stream { rx, task, done: false },
+            inner: PhpBodyKind::Stream {
+                rx,
+                task,
+                done: false,
+            },
             guards: Vec::new(),
         }
     }
@@ -132,7 +142,9 @@ impl PhpBody {
                         match result {
                             Ok(Ok(())) => Poll::Ready(None),
                             Ok(Err(error)) => Poll::Ready(Some(Err(error))),
-                            Err(_) => Poll::Ready(Some(Err(PhpError::Unavailable("FastCGI stream task ended unexpectedly".into())))),
+                            Err(_) => Poll::Ready(Some(Err(PhpError::Unavailable(
+                                "FastCGI stream task ended unexpectedly".into(),
+                            )))),
                         }
                     }
                 }
@@ -174,7 +186,8 @@ impl std::fmt::Display for PhpError {
 impl std::error::Error for PhpError {}
 
 pub type PhpFuture<'a> = Pin<Box<dyn Future<Output = Result<PhpResponse, PhpError>> + Send + 'a>>;
-pub type PhpStreamFuture<'a> = Pin<Box<dyn Future<Output = Result<PhpStreamResponse, PhpError>> + Send + 'a>>;
+pub type PhpStreamFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<PhpStreamResponse, PhpError>> + Send + 'a>>;
 
 /// The HTTP layer only knows this trait. Tests use fakes; production uses the FastCGI pool.
 pub trait PhpBackend: Send + Sync + 'static {

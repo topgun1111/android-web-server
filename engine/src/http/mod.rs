@@ -109,7 +109,9 @@ pub(crate) async fn serve_tuned(
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "site directory unavailable"))?;
     let state = Arc::new(State {
         php_admission: Arc::new(Semaphore::new(config.limits.max_pending_php.max(1))),
-        upload_budget: Arc::new(Semaphore::new(upload_units(config.limits.max_queued_body_bytes))),
+        upload_budget: Arc::new(Semaphore::new(upload_units(
+            config.limits.max_queued_body_bytes,
+        ))),
         root,
         config,
         php,
@@ -284,11 +286,7 @@ async fn handle(
     let mut route = if path == routes::CHECK_PATH {
         Route::Check
     } else {
-        let (path, root, windows) = (
-            path.clone(),
-            state.root.clone(),
-            config.windows_paths,
-        );
+        let (path, root, windows) = (path.clone(), state.root.clone(), config.windows_paths);
         tokio::task::spawn_blocking(move || routes::resolve_canonical(&path, &root, windows))
             .await
             .unwrap_or(Route::NotFound)
@@ -349,16 +347,19 @@ async fn handle(
     let status = response.status().as_u16();
     let body = std::mem::replace(response.body_mut(), ResBody::empty());
     let complete = body.is_end_stream() || method == "HEAD";
-    *response.body_mut() = ResBody::Measured(Box::new(body), BodyMeasurement {
-        started,
-        route_ms,
-        head_ms: ms,
-        bytes: 0,
-        kind,
-        id,
-        status,
-        complete,
-    });
+    *response.body_mut() = ResBody::Measured(
+        Box::new(body),
+        BodyMeasurement {
+            started,
+            route_ms,
+            head_ms: ms,
+            bytes: 0,
+            kind,
+            id,
+            status,
+            complete,
+        },
+    );
     response
 }
 
@@ -436,9 +437,17 @@ async fn php_response(
     };
     // Reserve maximum for chunked/unknown requests; GET with a proven empty
     // body uses only one unit. Never reserve based only on a forged header.
-    let expected = request.body().size_hint().exact()
-        .and_then(|n| usize::try_from(n).ok()).unwrap_or(max_body);
-    let Ok(budget) = state.upload_budget.clone().try_acquire_many_owned(upload_units(expected.min(max_body)) as u32) else {
+    let expected = request
+        .body()
+        .size_hint()
+        .exact()
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(max_body);
+    let Ok(budget) = state
+        .upload_budget
+        .clone()
+        .try_acquire_many_owned(upload_units(expected.min(max_body)) as u32)
+    else {
         return busy_response();
     };
     let (parts, body) = request.into_parts();
@@ -479,7 +488,14 @@ async fn php_response(
             response.body.retain(admission);
             response.body.retain(budget);
             let response = map_php(response);
-            maybe_compress_public_php(&parts.method, parts.uri.path(), parts.uri.query().is_some(), &parts.headers, response).await
+            maybe_compress_public_php(
+                &parts.method,
+                parts.uri.path(),
+                parts.uri.query().is_some(),
+                &parts.headers,
+                response,
+            )
+            .await
         }
         Ok(Err(PhpError::Timeout)) | Err(_) => text(StatusCode::GATEWAY_TIMEOUT, "Gateway timeout"),
         Ok(Err(error)) => {
@@ -508,7 +524,9 @@ fn is_dropped_header(name: &HeaderName) -> bool {
 
 fn busy_response() -> Response<ResBody> {
     let mut response = text(StatusCode::SERVICE_UNAVAILABLE, "Server busy");
-    response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
     response
 }
 
@@ -543,7 +561,10 @@ fn map_php(php: PhpStreamResponse) -> Response<ResBody> {
         );
     }
     if !headers.contains_key(header::CACHE_CONTROL) {
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
     }
     response
 }
@@ -558,9 +579,26 @@ async fn maybe_compress_public_php(
     mut response: Response<ResBody>,
 ) -> Response<ResBody> {
     let h = response.headers();
-    let cache = h.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()).unwrap_or("");
-    let directives: Vec<_> = cache.split(',').map(|v| v.trim().to_ascii_lowercase()).collect();
-    let content_type = h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+    // Multiple Cache-Control fields are legal. Reject malformed values and
+    // honor a restrictive directive even if another field advertises public.
+    let Some(cache_fields) = h
+        .get_all(header::CACHE_CONTROL)
+        .iter()
+        .map(|value| value.to_str().ok())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return response;
+    };
+    let directives: Vec<_> = cache_fields
+        .iter()
+        .flat_map(|field| field.split(','))
+        .map(|v| v.trim().to_ascii_lowercase())
+        .collect();
+    let content_type = h
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
     let media = content_type.split(';').next().unwrap_or("").trim();
     let eligible = method == Method::GET
         && !has_query
@@ -569,17 +607,45 @@ async fn maybe_compress_public_php(
         && !path.contains('%')
         && response.status() == StatusCode::OK
         && directives.iter().any(|v| v == "public")
-        && !directives.iter().any(|v| matches!(v.split('=').next().unwrap_or("").trim(), "private" | "no-store" | "no-cache" | "no-transform"))
-        && ![header::COOKIE, header::AUTHORIZATION, header::RANGE].iter().any(|key| request_headers.contains_key(key))
-        && !request_headers.keys().any(|name| name.as_str().starts_with("cf-access-"))
-        && ![header::SET_COOKIE, header::CONTENT_ENCODING, header::CONTENT_RANGE].iter().any(|key| h.contains_key(key))
+        && !directives.iter().any(|v| {
+            matches!(
+                v.split('=').next().unwrap_or("").trim(),
+                "private" | "no-store" | "no-cache" | "no-transform"
+            )
+        })
+        && ![header::COOKIE, header::AUTHORIZATION, header::RANGE]
+            .iter()
+            .any(|key| request_headers.contains_key(key))
+        && !request_headers
+            .keys()
+            .any(|name| name.as_str().starts_with("cf-access-"))
+        && ![
+            header::SET_COOKIE,
+            header::CONTENT_ENCODING,
+            header::CONTENT_RANGE,
+        ]
+        .iter()
+        .any(|key| h.contains_key(key))
         && !h.contains_key(header::VARY)
-        && matches!(media, "text/html" | "text/plain" | "text/css" | "text/javascript" | "application/json" | "image/svg+xml");
+        && matches!(
+            media,
+            "text/html"
+                | "text/plain"
+                | "text/css"
+                | "text/javascript"
+                | "application/json"
+                | "image/svg+xml"
+        );
     if !eligible {
         return response;
     }
-    response.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-    if !matches!(compression::preferences(request_headers).select(true), Some(compression::Encoding::Gzip | compression::Encoding::Brotli)) {
+    response
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    if !matches!(
+        compression::preferences(request_headers).select(true),
+        Some(compression::Encoding::Gzip | compression::Encoding::Brotli)
+    ) {
         return response;
     }
     let mut body = std::mem::replace(response.body_mut(), ResBody::empty());
@@ -602,8 +668,13 @@ async fn maybe_compress_public_php(
                     plain.extend_from_slice(&chunk);
                 }
                 let plain = plain.freeze();
-                if let Some((encoding, encoded)) = compression::compress_public_bytes(request_headers, &plain, &content_type).await {
-                    response.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding.name()));
+                if let Some((encoding, encoded)) =
+                    compression::compress_public_bytes(request_headers, &plain, &content_type).await
+                {
+                    response.headers_mut().insert(
+                        header::CONTENT_ENCODING,
+                        HeaderValue::from_static(encoding.name()),
+                    );
                     response.headers_mut().remove(header::ETAG);
                     response.headers_mut().remove("content-md5");
                     response.headers_mut().remove("digest");
@@ -787,7 +858,9 @@ impl Body for ResBody {
             Self::Bytes(bytes) => Poll::Ready(bytes.take().map(|b| Ok(Frame::data(b)))),
             Self::Php(body) => match body.poll_chunk(cx) {
                 Poll::Pending => Poll::Pending,
-                Poll::Ready(chunk) => Poll::Ready(chunk.map(|r| r.map(Frame::data).map_err(io::Error::other))),
+                Poll::Ready(chunk) => {
+                    Poll::Ready(chunk.map(|r| r.map(Frame::data).map_err(io::Error::other)))
+                }
             },
             Self::Measured(inner, meter) => {
                 let result = Pin::new(inner.as_mut()).poll_frame(cx);
@@ -801,12 +874,10 @@ impl Body for ResBody {
                 }
                 result
             }
-            Self::Prefix(prefix, inner) => {
-                match prefix.pop_front() {
-                    Some(chunk) => Poll::Ready(Some(Ok(Frame::data(chunk)))),
-                    None => Pin::new(inner.as_mut()).poll_frame(cx),
-                }
-            }
+            Self::Prefix(prefix, inner) => match prefix.pop_front() {
+                Some(chunk) => Poll::Ready(Some(Ok(Frame::data(chunk)))),
+                None => Pin::new(inner.as_mut()).poll_frame(cx),
+            },
             Self::File(body) => {
                 if body.remaining == 0 {
                     return Poll::Ready(None);
@@ -872,10 +943,18 @@ impl Drop for BodyMeasurement {
     fn drop(&mut self) {
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let count = COUNT.fetch_add(1, Ordering::Relaxed);
-        if self.kind != "static" || count % 16 == 0 || self.status >= 500 {
-            eprintln!("AWS_PERF {} {} route={}ms head={}ms body={}B total={}ms end={} #{}",
-                self.kind, self.status, self.route_ms, self.head_ms, self.bytes,
-                self.started.elapsed().as_millis(), self.complete, self.id);
+        if self.kind != "static" || count.is_multiple_of(16) || self.status >= 500 {
+            eprintln!(
+                "AWS_PERF {} {} route={}ms head={}ms body={}B total={}ms end={} #{}",
+                self.kind,
+                self.status,
+                self.route_ms,
+                self.head_ms,
+                self.bytes,
+                self.started.elapsed().as_millis(),
+                self.complete,
+                self.id
+            );
         }
     }
 }

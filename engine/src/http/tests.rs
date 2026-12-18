@@ -808,9 +808,43 @@ async fn static_validators_and_ranges_over_http() {
     let revalidated = raw(s.addr, format!("GET /style.css HTTP/1.1\r\nHost: x\r\nIf-None-Match: {etag}\r\nConnection: close\r\n\r\n").as_bytes()).await;
     assert_eq!(revalidated.status, 304);
     assert!(revalidated.body.is_empty());
-    let part = raw(s.addr, b"GET /big.pdf HTTP/1.1\r\nHost: x\r\nRange: bytes=10-19\r\nConnection: close\r\n\r\n").await;
+    let part = raw(
+        s.addr,
+        b"GET /big.pdf HTTP/1.1\r\nHost: x\r\nRange: bytes=10-19\r\nConnection: close\r\n\r\n",
+    )
+    .await;
     assert_eq!(part.status, 206);
     assert_eq!(part.header("content-range"), Some("bytes 10-19/200000"));
     assert_eq!(part.body, (10u8..20).collect::<Vec<_>>());
     s.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dynamic_compression_respects_all_cache_control_fields() {
+    let mut request_headers = hyper::HeaderMap::new();
+    request_headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+    for restrictive in ["private", "no-store", "no-cache", "no-transform"] {
+        let original = Bytes::from(vec![b'x'; 4096]);
+        let mut response = Response::new(ResBody::full(original.clone()));
+        let headers = response.headers_mut();
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+        headers.append(header::CACHE_CONTROL, HeaderValue::from_static("public"));
+        headers.append(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(restrictive),
+        );
+        let response = maybe_compress_public_php(
+            &Method::GET,
+            "/public.php",
+            false,
+            &request_headers,
+            response,
+        )
+        .await;
+        assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+        assert_eq!(
+            response.into_body().collect().await.unwrap().to_bytes(),
+            original
+        );
+    }
 }

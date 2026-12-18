@@ -397,7 +397,10 @@ async fn verify_opcache(endpoint: &FastCgiEndpoint) {
         },
         _ => "unavailable",
     };
-    eprintln!("AWS_RUNTIME_PROBE={result} {}", started.elapsed().as_millis());
+    eprintln!(
+        "AWS_RUNTIME_PROBE={result} {}",
+        started.elapsed().as_millis()
+    );
 }
 
 /// `enabled` ise stdin kapanınca (uygulama süreci öldü) tamamlanır; değilse hiç tamamlanmaz.

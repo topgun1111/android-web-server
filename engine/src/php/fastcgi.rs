@@ -3,8 +3,8 @@
 use super::{PhpBody, PhpError, PhpRequest, PhpResponse, PhpStreamResponse};
 use crate::config::FastCgiEndpoint;
 use bytes::Bytes;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter};
 use std::sync::Arc;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter};
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -59,31 +59,44 @@ pub(crate) async fn send_request_stream(
             let unavailable = |e: std::io::Error| PhpError::Unavailable(format!("connect: {e}"));
             match endpoint {
                 FastCgiEndpoint::Tcp(addr) => {
-                    let stream = tokio::net::TcpStream::connect(addr).await.map_err(unavailable)?;
+                    let stream = tokio::net::TcpStream::connect(addr)
+                        .await
+                        .map_err(unavailable)?;
                     let _ = stream.set_nodelay(true);
                     stream_on_socket(stream, request, max_response_bytes, head_tx, tx).await
                 }
                 #[cfg(unix)]
                 FastCgiEndpoint::Unix(path) => {
-                    let stream = tokio::net::UnixStream::connect(path).await.map_err(unavailable)?;
+                    let stream = tokio::net::UnixStream::connect(path)
+                        .await
+                        .map_err(unavailable)?;
                     stream_on_socket(stream, request, max_response_bytes, head_tx, tx).await
                 }
             }
         };
-        tokio::time::timeout_at(deadline, work).await.map_err(|_| PhpError::Timeout)?
+        tokio::time::timeout_at(deadline, work)
+            .await
+            .map_err(|_| PhpError::Timeout)?
     });
     let mut task = AbortOnDrop(Some(task));
     match head_rx.await {
         Ok((status, headers)) => {
             let mut body = PhpBody::streamed(rx, task.0.take().expect("producer task"));
             body.retain(permit);
-            Ok(PhpStreamResponse { status, headers, body, head_content_length: None })
+            Ok(PhpStreamResponse {
+                status,
+                headers,
+                body,
+                head_content_length: None,
+            })
         }
         Err(_) => {
             // No headers were emitted: join to get the real error without turning it into an EOF.
             match task.0.as_mut().expect("producer task").await {
                 Ok(Err(error)) => Err(error),
-                _ => Err(PhpError::Unavailable("FastCGI stream ended before headers".into())),
+                _ => Err(PhpError::Unavailable(
+                    "FastCGI stream ended before headers".into(),
+                )),
             }
         }
     }
@@ -116,7 +129,9 @@ where
         }
     };
     match (output, write_error) {
-        (Err(PhpError::Unavailable(m)), Some(w)) => Err(PhpError::Unavailable(format!("{m} (write: {w})"))),
+        (Err(PhpError::Unavailable(m)), Some(w)) => {
+            Err(PhpError::Unavailable(format!("{m} (write: {w})")))
+        }
         (output, _) => output,
     }
 }
@@ -142,9 +157,13 @@ async fn stream_response<R: AsyncRead + Unpin>(
         let data = &content[..len];
         match kind {
             STDOUT => {
-                stdout_bytes = stdout_bytes.checked_add(len).ok_or_else(|| PhpError::BadResponse("PHP response too large".into()))?;
+                stdout_bytes = stdout_bytes
+                    .checked_add(len)
+                    .ok_or_else(|| PhpError::BadResponse("PHP response too large".into()))?;
                 if stdout_bytes > max_stdout {
-                    return Err(PhpError::BadResponse(format!("PHP response larger than {max_stdout} bytes")));
+                    return Err(PhpError::BadResponse(format!(
+                        "PHP response larger than {max_stdout} bytes"
+                    )));
                 }
                 if let Some(sender) = head_tx.take() {
                     // Retain only the header limit, not an entire record plus the entire limit.
@@ -155,7 +174,9 @@ async fn stream_response<R: AsyncRead + Unpin>(
                     if let Some((relative_end, sep)) = find_header_end(&header[start..]) {
                         let end = start + relative_end;
                         let parsed = parse_head(&header[..end])?;
-                        sender.send(parsed).map_err(|_| PhpError::Unavailable("HTTP client closed before PHP headers".into()))?;
+                        sender.send(parsed).map_err(|_| {
+                            PhpError::Unavailable("HTTP client closed before PHP headers".into())
+                        })?;
                         send_chunk(&tx, &header[end + sep..]).await?;
                         header = Vec::new();
                         send_chunk(&tx, &data[taken..]).await?;
@@ -183,7 +204,11 @@ async fn stream_response<R: AsyncRead + Unpin>(
                 }
                 return Ok(());
             }
-            kind => return Err(PhpError::BadResponse(format!("unexpected FastCGI record type {kind}"))),
+            kind => {
+                return Err(PhpError::BadResponse(format!(
+                    "unexpected FastCGI record type {kind}"
+                )))
+            }
         }
     }
 }
@@ -191,7 +216,8 @@ async fn stream_response<R: AsyncRead + Unpin>(
 async fn send_chunk(tx: &mpsc::Sender<Bytes>, data: &[u8]) -> Result<(), PhpError> {
     if !data.is_empty() {
         // The record buffer is reused; copy at most one record into the bounded channel.
-        tx.send(Bytes::copy_from_slice(data)).await
+        tx.send(Bytes::copy_from_slice(data))
+            .await
             .map_err(|_| PhpError::Unavailable("HTTP client closed PHP response".into()))?;
     }
     Ok(())
@@ -215,11 +241,15 @@ async fn read_record<R: AsyncRead + Unpin>(
         return Err(PhpError::BadResponse("bad FastCGI version".into()));
     }
     if u16::from_be_bytes([header[2], header[3]]) != REQUEST_ID {
-        return Err(PhpError::BadResponse("unexpected FastCGI request id".into()));
+        return Err(PhpError::BadResponse(
+            "unexpected FastCGI request id".into(),
+        ));
     }
     let len = u16::from_be_bytes([header[4], header[5]]) as usize;
     let total = len + header[6] as usize;
-    reader.read_exact(&mut content[..total]).await
+    reader
+        .read_exact(&mut content[..total])
+        .await
         .map_err(|e| PhpError::BadResponse(format!("truncated FastCGI record: {e}")))?;
     Ok((header[1], len))
 }
@@ -230,11 +260,15 @@ fn end_status(data: &[u8]) -> Result<(), PhpError> {
     }
     match data[4] {
         0 => Ok(()),
-        1 | 2 => Err(PhpError::Unavailable(format!("worker refused request (protocol status {})", data[4]))),
-        s => Err(PhpError::BadResponse(format!("FastCGI protocol status {s}"))),
+        1 | 2 => Err(PhpError::Unavailable(format!(
+            "worker refused request (protocol status {})",
+            data[4]
+        ))),
+        s => Err(PhpError::BadResponse(format!(
+            "FastCGI protocol status {s}"
+        ))),
     }
 }
-
 
 /// Connects to the worker endpoint and runs one request on a fresh connection.
 pub async fn send_request(
@@ -526,7 +560,11 @@ pub fn parse_cgi_response(stdout: Vec<u8>) -> Result<PhpResponse, PhpError> {
     })?;
     let (status, headers) = parse_head(&stdout[..end])?;
     let body = Bytes::from(stdout).slice(end + sep..);
-    Ok(PhpResponse { status, headers, body })
+    Ok(PhpResponse {
+        status,
+        headers,
+        body,
+    })
 }
 
 fn parse_head(head: &[u8]) -> Result<ResponseHead, PhpError> {
@@ -994,11 +1032,24 @@ mod tests {
         std::future::poll_fn(|cx| body.poll_chunk(cx)).await
     }
 
-    async fn stream_request(addr: SocketAddr, max: usize, deadline: Instant)
-        -> (Result<PhpStreamResponse, PhpError>, Arc<tokio::sync::Semaphore>) {
+    async fn stream_request(
+        addr: SocketAddr,
+        max: usize,
+        deadline: Instant,
+    ) -> (
+        Result<PhpStreamResponse, PhpError>,
+        Arc<tokio::sync::Semaphore>,
+    ) {
         let permits = Arc::new(tokio::sync::Semaphore::new(1));
         let permit = permits.clone().acquire_owned().await.unwrap();
-        let result = send_request_stream(FastCgiEndpoint::Tcp(addr), request(&[], b""), max, deadline, Arc::new(permit)).await;
+        let result = send_request_stream(
+            FastCgiEndpoint::Tcp(addr),
+            request(&[], b""),
+            max,
+            deadline,
+            Arc::new(permit),
+        )
+        .await;
         (result, permits)
     }
 
@@ -1018,22 +1069,43 @@ mod tests {
                 got.extend_from_slice(&buf[..n]);
             }
             let head = response_wire(&[
-                (STDOUT, b"Status: 201 Created\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\n\r"),
+                (
+                    STDOUT,
+                    b"Status: 201 Created\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\n\r",
+                ),
                 (STDOUT, b"\nfirst"),
             ]);
             sock.write_all(&head).await.unwrap();
             // A buffered implementation would deadlock waiting for this release.
             wait.await.unwrap();
-            sock.write_all(&response_wire(&[(STDOUT, b"second"), end_ok()])).await.unwrap();
+            sock.write_all(&response_wire(&[(STDOUT, b"second"), end_ok()]))
+                .await
+                .unwrap();
         });
-        let (result, permits) = stream_request(addr, 1024, Instant::now() + Duration::from_secs(5)).await;
-        let mut response = result.ok().expect("headers returned before producer finished");
+        let (result, permits) =
+            stream_request(addr, 1024, Instant::now() + Duration::from_secs(5)).await;
+        let mut response = result
+            .expect("headers returned before producer finished");
         assert_eq!(response.status, 201);
         assert_eq!(response.headers.len(), 2);
         assert_eq!(permits.available_permits(), 0);
-        assert_eq!(next_chunk(&mut response.body).await.unwrap().unwrap().as_ref(), b"first");
+        assert_eq!(
+            next_chunk(&mut response.body)
+                .await
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            b"first"
+        );
         release.send(()).unwrap();
-        assert_eq!(next_chunk(&mut response.body).await.unwrap().unwrap().as_ref(), b"second");
+        assert_eq!(
+            next_chunk(&mut response.body)
+                .await
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            b"second"
+        );
         worker.await.unwrap();
         assert!(next_chunk(&mut response.body).await.is_none());
         assert_eq!(permits.available_permits(), 1);
@@ -1044,20 +1116,39 @@ mod tests {
         use std::time::Duration;
         for (wire, max) in [
             (response_wire(&[(STDOUT, b"\r\n\r\nfirst")]), 1024),
-            (response_wire(&[(STDOUT, b"\r\n\r\nfirst"), (STDOUT, b"too much"), end_ok()]), 10),
+            (
+                response_wire(&[(STDOUT, b"\r\n\r\nfirst"), (STDOUT, b"too much"), end_ok()]),
+                10,
+            ),
         ] {
             let (addr, worker) = fake_server(wire).await;
-            let (result, permits) = stream_request(addr, max, Instant::now() + Duration::from_secs(5)).await;
-            let mut response = result.ok().expect("valid initial header");
-            assert_eq!(next_chunk(&mut response.body).await.unwrap().unwrap().as_ref(), b"first");
-            assert!(matches!(next_chunk(&mut response.body).await, Some(Err(PhpError::BadResponse(_)))));
+            let (result, permits) =
+                stream_request(addr, max, Instant::now() + Duration::from_secs(5)).await;
+            let mut response = result.expect("valid initial header");
+            assert_eq!(
+                next_chunk(&mut response.body)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .as_ref(),
+                b"first"
+            );
+            assert!(matches!(
+                next_chunk(&mut response.body).await,
+                Some(Err(PhpError::BadResponse(_)))
+            ));
             assert!(next_chunk(&mut response.body).await.is_none());
             assert_eq!(permits.available_permits(), 1);
             worker.await.unwrap();
         }
         let big_header = vec![b'x'; MAX_CGI_HEADER_BYTES + 4];
         let (addr, _) = fake_server(response_wire(&[(STDOUT, &big_header), end_ok()])).await;
-        let (result, permits) = stream_request(addr, 2 * MAX_CGI_HEADER_BYTES, Instant::now() + Duration::from_secs(5)).await;
+        let (result, permits) = stream_request(
+            addr,
+            2 * MAX_CGI_HEADER_BYTES,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .await;
         assert!(matches!(result, Err(PhpError::BadResponse(_))));
         assert_eq!(permits.available_permits(), 1);
     }
@@ -1076,17 +1167,26 @@ mod tests {
                 assert!(n > 0);
                 got.extend_from_slice(&buf[..n]);
             }
-            sock.write_all(&response_wire(&[(STDOUT, b"\r\n\r\nstart")])).await.unwrap();
+            sock.write_all(&response_wire(&[(STDOUT, b"\r\n\r\nstart")]))
+                .await
+                .unwrap();
             // The producer must close the socket rather than sit waiting for END_REQUEST.
             let n = sock.read(&mut buf).await.unwrap_or(0);
             assert_eq!(n, 0);
         });
-        let (result, permits) = stream_request(addr, 1024, Instant::now() + Duration::from_secs(5)).await;
-        let response = result.ok().expect("stream");
+        let (result, permits) =
+            stream_request(addr, 1024, Instant::now() + Duration::from_secs(5)).await;
+        let response = result.expect("stream");
         assert_eq!(permits.available_permits(), 0);
         drop(response);
-        tokio::time::timeout(Duration::from_secs(2), worker).await.unwrap().unwrap();
-        let permit = tokio::time::timeout(Duration::from_secs(2), permits.acquire()).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), worker)
+            .await
+            .unwrap()
+            .unwrap();
+        let permit = tokio::time::timeout(Duration::from_secs(2), permits.acquire())
+            .await
+            .unwrap()
+            .unwrap();
         drop(permit);
         assert_eq!(permits.available_permits(), 1);
     }
@@ -1105,13 +1205,19 @@ mod tests {
                 assert!(n > 0);
                 got.extend_from_slice(&buf[..n]);
             }
-            sock.write_all(&response_wire(&[(STDOUT, b"\r\n\r\nfirst")])).await.unwrap();
+            sock.write_all(&response_wire(&[(STDOUT, b"\r\n\r\nfirst")]))
+                .await
+                .unwrap();
             tokio::time::sleep(Duration::from_secs(2)).await;
         });
-        let (result, permits) = stream_request(addr, 1024, Instant::now() + Duration::from_millis(500)).await;
-        let mut response = result.ok().expect("stream");
+        let (result, permits) =
+            stream_request(addr, 1024, Instant::now() + Duration::from_millis(500)).await;
+        let mut response = result.expect("stream");
         assert!(next_chunk(&mut response.body).await.unwrap().is_ok());
-        assert!(matches!(next_chunk(&mut response.body).await, Some(Err(PhpError::Timeout))));
+        assert!(matches!(
+            next_chunk(&mut response.body).await,
+            Some(Err(PhpError::Timeout))
+        ));
         assert_eq!(permits.available_permits(), 1);
         worker.abort();
     }
@@ -1124,15 +1230,23 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(STREAM_CHUNKS);
         let producer = tokio::spawn(stream_response(receiver, 512 * 1024, head_tx, tx));
         let mut writer = tokio::spawn(async move {
-            sender.write_all(&response_wire(&[(STDOUT, b"\r\n\r\n")])).await.unwrap();
+            sender
+                .write_all(&response_wire(&[(STDOUT, b"\r\n\r\n")]))
+                .await
+                .unwrap();
             for _ in 0..6 {
-                sender.write_all(&response_wire(&[(STDOUT, &[b'x'; 16 * 1024])])).await.unwrap();
+                sender
+                    .write_all(&response_wire(&[(STDOUT, &[b'x'; 16 * 1024])]))
+                    .await
+                    .unwrap();
             }
             sender.write_all(&response_wire(&[end_ok()])).await.unwrap();
         });
         assert_eq!(head_rx.await.unwrap().0, 200);
         // With only 2 buffered chunks and a 1 KiB socket, the writer cannot finish yet.
-        assert!(tokio::time::timeout(Duration::from_millis(50), &mut writer).await.is_err());
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut writer)
+            .await
+            .is_err());
         assert!(rx.len() <= STREAM_CHUNKS);
         let mut total = 0;
         while let Some(chunk) = rx.recv().await {
