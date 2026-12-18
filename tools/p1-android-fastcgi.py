@@ -82,8 +82,16 @@ def require(condition, message):
 
 def adb(command, *, data=None, check=True, timeout=30):
     """No PTY: required for binary FastCGI records, no newline mangling."""
-    return subprocess.run(["adb", "shell", "-T", command], input=data, capture_output=True,
-                          check=check, timeout=timeout)
+    result = subprocess.run(["adb", "shell", "-T", command], input=data, capture_output=True,
+                            check=False, timeout=timeout)
+    if check and result.returncode != 0:
+        # Hata nedenini CI günlüğünde göster (yalnızca sentetik test verisi; sınırlı uzunluk).
+        def tail(raw):
+            return raw.decode("utf-8", errors="replace")[-2000:].strip() or "<empty>"
+        print(f"adb command failed with exit {result.returncode}\n"
+              f"stdout: {tail(result.stdout)}\nstderr: {tail(result.stderr)}", flush=True)
+        result.check_returncode()
+    return result
 
 
 def run_as(*args, data=None, check=True, timeout=30):
@@ -210,6 +218,7 @@ class Probe:
             run_as("test", "-x", self.libs + "/" + path)
         run_as("test", "-f", self.root + "/.ready")
         run_as("test", "-x", self.root + "/usr/sbin/php-fpm84")
+        run_as("test", "-x", self.root + "/usr/bin/php84")
         self.env = ["env", "PROOT_LOADER=" + self.libs + "/libproot-loader.so",
                     "PROOT_TMP_DIR=" + self.home + "/cache", "PROOT_NO_SECCOMP=1"]
         self.proot = [self.libs + "/libproot.so", "-0", "--kill-on-exit", "-r", self.root, "-w", "/site",
