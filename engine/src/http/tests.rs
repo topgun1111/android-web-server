@@ -829,10 +829,7 @@ async fn dynamic_compression_respects_all_cache_control_fields() {
         let headers = response.headers_mut();
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
         headers.append(header::CACHE_CONTROL, HeaderValue::from_static("public"));
-        headers.append(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static(restrictive),
-        );
+        headers.append(header::CACHE_CONTROL, HeaderValue::from_static(restrictive));
         let response = maybe_compress_public_php(
             &Method::GET,
             "/public.php",
