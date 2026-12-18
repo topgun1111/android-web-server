@@ -188,10 +188,7 @@ mod tests {
     async fn streaming_lease_stays_held_until_body_is_consumed() {
         let (endpoint, _) = slow_server(Duration::from_millis(10)).await;
         let pool = FastCgiPool::new(endpoint, 1, Duration::from_secs(5), 1024);
-        let mut first = pool
-            .handle_stream(request())
-            .await
-            .expect("first response");
+        let mut first = pool.handle_stream(request()).await.expect("first response");
         assert_eq!(pool.available(), 0);
         let mut second = pool.handle_stream(request());
         // Even after the worker has sent a small complete response, an unconsumed
