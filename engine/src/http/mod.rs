@@ -264,7 +264,18 @@ async fn handle(
         return finish(text(StatusCode::URI_TOO_LONG, "URI too long"));
     }
     let path = request.uri().path().to_owned();
-    let mut route = routes::resolve(&path, &config.document_root, config.windows_paths);
+    // Yol çözümleme dosya sistemi çağrıları yapar (realpath/stat); Android'in paylaşılan
+    // depolamasında (FUSE) yavaş olabilir. Ağ iş parçacığını bloklamaması için ayrı havuzda.
+    let mut route = {
+        let (path, root, windows) = (
+            path.clone(),
+            config.document_root.clone(),
+            config.windows_paths,
+        );
+        tokio::task::spawn_blocking(move || routes::resolve(&path, &root, windows))
+            .await
+            .unwrap_or(Route::NotFound)
+    };
     if route == Route::Check {
         // router.php tüm REQUEST_URI'yi karşılaştırır: yalnızca sorgusuz GET.
         if request.method() == Method::GET && request.uri().query().is_none() {

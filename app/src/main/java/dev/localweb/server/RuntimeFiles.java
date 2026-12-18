@@ -104,6 +104,8 @@ final class RuntimeFiles {
 
     /** Rust motorunun PRoot içinde çalıştırdığı PHP-FPM (eski kurulumlarda yok). */
     static final String FPM = "usr/sbin/php-fpm84";
+    /** PHP-FPM hızlandırıcısı (0.2.2+). Eksikse çalışma zamanı bir kez yenilenir. */
+    static final String OPCACHE = "usr/lib/php84/modules/opcache.so";
 
     static void prepare(Context context) throws Exception {
         File root = runtime(context);
@@ -114,7 +116,7 @@ final class RuntimeFiles {
             if (!previous.renameTo(root)) throw new IOException("Cannot restore PHP runtime");
         }
         if (new File(root, ".ready").isFile()) {
-            if (!new File(root, FPM).isFile()) upgrade(context, root, previous);
+            if (!new File(root, FPM).isFile() || !new File(root, OPCACHE).isFile()) upgrade(context, root, previous);
             refreshRouter(context, root);
             return;
         }

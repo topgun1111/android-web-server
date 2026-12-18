@@ -132,7 +132,9 @@ pub fn run(args: Vec<OsString>) -> io::Result<ExitCode> {
     let options = parse(args)?;
     // Smoke testi ve Java bu satırı arar.
     eprintln!("AWS_RUST_RUNNER=started");
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    // Tek iş parçacığı tüm istekleri sıraya sokuyordu (sayfa başına onlarca dosya); iki iş parçacığı.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()?;
     let exit_on_stdin_eof = options.exit_on_stdin_eof;

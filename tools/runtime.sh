@@ -35,11 +35,12 @@ for abi in "$@"; do
         test -s "$libdir/$lib"
     done
     container=$(docker create --platform "$platform" alpine:3.24 sh -ec '
-        apk add --no-cache php84 php84-session php84-ctype php84-curl php84-dom php84-exif \
+        apk add --no-cache php84 php84-opcache php84-session php84-ctype php84-curl php84-dom php84-exif \
             php84-fileinfo php84-gd php84-iconv php84-mbstring php84-openssl php84-xml php84-zip \
             php84-fpm
         # Rust motoru PHP sayfalarını PRoot içindeki php-fpm84 ile çalıştırır.
         test -x /usr/sbin/php-fpm84
+        test -f /usr/lib/php84/modules/opcache.so
         mkdir -p /site /tmp/sessions
     ')
     trap 'docker rm -f "$container" >/dev/null 2>&1 || true; sudo rm -rf "$work"' EXIT
