@@ -83,12 +83,33 @@ def verify(base):
             "gzip_20mbps_ms": round(len(zipped) * 8 / 20000, 2)}
 
 
+
+def verify_baseline(base):
+    """Same fixture integrity checks without requiring new HTTP features."""
+    st, h, original, *_ = request(base, "bench.css", {"Accept-Encoding": "identity"})
+    assert st == 200 and original == CSS_BYTES
+    st, h, css_wire, *_ = request(base, "bench.css", {"Accept-Encoding": "gzip"})
+    assert st == 200
+    assert (gzip.decompress(css_wire) if h.get("content-encoding") == "gzip" else css_wire) == CSS_BYTES
+    st, h, php_wire, *_ = request(base, "bench-public.php", {"Accept-Encoding": "gzip"})
+    assert st == 200
+    assert (gzip.decompress(php_wire) if h.get("content-encoding") == "gzip" else php_wire) == PUBLIC_BODY
+    st, _, body, *_ = request(base, "bench.php")
+    assert st == 200 and body == PHP_BODY
+    st, h, body, *_ = request(base, "bench.pdf", {"Range": "bytes=10-99"})
+    assert st in (200, 206) and body == (MEDIA if st == 200 else MEDIA[10:100])
+    return {"public_php_identity_bytes": len(PUBLIC_BODY), "public_php_gzip_bytes": len(php_wire),
+            "identity_bytes": len(original), "gzip_bytes": len(css_wire),
+            "range_status": st, "saved_percent": round(100 * (1 - len(css_wire) / len(original)), 2),
+            "identity_20mbps_ms": round(len(original) * 8 / 20000, 2),
+            "gzip_20mbps_ms": round(len(css_wire) * 8 / 20000, 2)}
+
 def percentile(values, p):
     return sorted(values)[max(0, math.ceil(len(values) * p) - 1)]
 
 
-def benchmark(base, count=24, concurrencies=(1, 4, 16)):
-    report = {"static_compression": verify(base), "workloads": []}
+def benchmark(base, count=24, concurrencies=(1, 4, 16), baseline=False):
+    report = {"static_compression": verify_baseline(base) if baseline else verify(base), "workloads": []}
     for concurrency in concurrencies:
         # Concurrent mixture of PHP, cached/compressed text and range requests.
         jobs = [("bench.php", {}, PHP_BODY), ("bench.css", {"Accept-Encoding": "gzip"}, CSS_BYTES),
@@ -97,7 +118,10 @@ def benchmark(base, count=24, concurrencies=(1, 4, 16)):
             path, hdr, expected = jobs[index % len(jobs)]
             status, headers, body, head, total = request(base, path, hdr)
             decoded = gzip.decompress(body) if headers.get("content-encoding") == "gzip" else body
-            assert status == (206 if path.endswith(".pdf") else 200) and decoded == expected
+            if baseline and path.endswith(".pdf") and status == 200:
+                assert decoded == MEDIA
+            else:
+                assert status == (206 if path.endswith(".pdf") else 200) and decoded == expected
             return head, total, len(body)
         start = time.perf_counter()
         with ThreadPoolExecutor(max_workers=concurrency) as executor:
@@ -121,10 +145,11 @@ if __name__ == "__main__":
     parser.add_argument("--base", default="http://127.0.0.1:8090")
     parser.add_argument("--provision", type=Path)
     parser.add_argument("--count", type=int, default=24)
+    parser.add_argument("--baseline", action="store_true", help="Accept old engine without new HTTP features")
     args = parser.parse_args()
     if args.provision:
         provision(args.provision)
     else:
         if not 3 <= args.count <= 1000:
             parser.error("count must be 3..1000")
-        benchmark(args.base, args.count)
+        benchmark(args.base, args.count, baseline=args.baseline)

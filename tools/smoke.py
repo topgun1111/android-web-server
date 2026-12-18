@@ -466,3 +466,56 @@ else:
 tap("Kapat")
 print("Persistent diagnostics recovered after process restart")
 print("Optional wake lock acquired during serving and released on stop")
+
+# Actual profile UI -> persisted preference -> FPM runtime. Check a running
+# server is not silently restarted and the new profile applies only on restart.
+subprocess.run(["adb", "shell", "-T",
+                f"run-as {PACKAGE} tee files/site/bench-profile.php >/dev/null"],
+               input="<?php echo ini_get('opcache.memory_consumption');",
+               text=True, check=True)
+
+
+def profile_button():
+    for _ in range(6):
+        label = next((t for t in ui_texts() if t.startswith("Performans profili:")), None)
+        if label:
+            return label
+        adb("shell", "input", "swipe", str(width//2), str(height*4//5),
+            str(width//2), str(height*2//5), "350")
+    raise AssertionError("Profile selector is not visible")
+
+
+def profile_select(label):
+    tap(profile_button())
+    tap(label)
+
+
+def page_top():
+    for _ in range(2):
+        adb("shell", "input", "swipe", str(width//2), str(height*2//5),
+            str(width//2), str(height*4//5), "350")
+
+
+def assert_profile_runtime(workers, megabytes):
+    with urllib.request.urlopen("http://127.0.0.1:8090/bench-profile.php", timeout=5) as response:
+        assert response.read() == str(megabytes).encode(), "OPcache memory profile not applied"
+    config = adb("shell", "run-as", PACKAGE, "cat", "files/runtime-1/tmp/aws-engine/fpm.conf")
+    assert f"pm.max_children = {workers}" in config, "FPM worker profile not applied"
+
+
+assert "Dengeli" in profile_button(), "Balanced profile must be the default"
+profile_select("Pil tasarrufu · Rust 2 · PHP 2")
+page_top()
+start_site()
+assert_profile_runtime(2, 64)
+profile_select("Performans · Rust 4 · PHP 6")
+assert "yeniden başlatın" in profile_button(), "Profile change was not marked pending"
+assert_profile_runtime(2, 64)
+page_top()
+stop_site()
+start_site()
+assert_profile_runtime(6, 128)
+stop_site()
+profile_select("Dengeli · Rust 2 · PHP 4")
+page_top()
+print("Android profile selector, restart-only behavior and effective FPM settings passed")

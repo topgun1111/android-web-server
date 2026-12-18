@@ -18,13 +18,13 @@ Legend: I = implementation staged, V = verified by execution, P = pending. A pha
 | Phase | Scope | Implementation | Verification |
 |---|---|---|---|
 | S1 | Timing, metrics, benchmark | I | P |
-| S2 | Safe gzip/Brotli compression | I | P |
-| S3 | Conditional caching | I | P |
-| S4 | PHP OPcache and worker settings | I | P (host Java profile smoke passed) |
-| S5 | File/storage path optimization | I | P |
-| S6 | FastCGI streaming, backpressure and memory limits | I | P |
-| S7 | HTTP byte ranges and HEAD | I | P |
-| S8 | Optional Eco/Balanced/Performance profiles | I | P (host Java profile smoke passed) |
+| S2 | Safe gzip/Brotli compression | I | Rust tests passed; runtime pending |
+| S3 | Conditional caching | I | Rust tests passed; runtime pending |
+| S4 | PHP OPcache and worker settings | I | Host Java smoke and runner tests passed; runtime pending |
+| S5 | File/storage path optimization | I | Rust tests passed; storage benchmark pending |
+| S6 | FastCGI streaming, backpressure and memory limits | I | Rust tests passed; packaged runtime pending |
+| S7 | HTTP byte ranges and HEAD | I | Rust tests passed; runtime pending |
+| S8 | Optional Eco/Balanced/Performance profiles | I | Host Java smoke passed; UI/runtime pending |
 
 ### S1 — benchmark and telemetry
 
@@ -101,3 +101,11 @@ Push this implementation checkpoint and audit without release marker to Advanced
 - Android app job 155433595096 still executing runtime preparation when checked. FTP and release-plan completed successfully; no release requested. Local Python compile and diff whitespace checks passed after fixes.
 - Next: push non-publishing second checkpoint, inspect new run, fix any real runtime or lint issue, compare benchmark results with baseline. Windows real HTTP benchmark and Android app/emulator verification remain unverified.
 - Second implementation checkpoint: `2e5c095f83c289f1b4e1f242feab797004c8c0ff` pushed successfully. [Verification run 50381691524](https://github.com/topgun1111/android-web-server/actions/runs/50381691524) queued at checkpoint. Use this run for current code; the first run is historical evidence only. No publication marker.
+
+
+### Third integration checkpoint — comparative benchmark and profile acceptance
+
+- Run 50381691524 android-engine job 155435892269 completed SUCCESS: Cargo fmt, Clippy -D warnings, locked Rust engine/runner/P1 tests (105 executed across the Linux job), and both Android ARM64/x86_64 cross-checks passed. FTP and release-plan jobs succeeded. Android runtime preparation also passed in this run and reached native runner build. Windows packaging smoke still executing at checkpoint.
+- S1: Added baseline-compatible benchmark mode and tools/compare_speedup.py. On the same Windows CI machine, compile the fixed baseline, run against the same disposable PHP binary distribution and synthetic workload (using each build's own ini), compare mixed workloads at concurrency 1/4/16, p95 and wire bytes. Candidate remains strictly checked; baseline can serve full PDF when Range is unsupported or send uncompressed text. The added baseline harness passed a synthetic local Python HTTP-server integrity test and Python syntax checks; actual Rust A/B comparison not yet run. This is loopback evidence; transfer time on 20 Mbit/s is theoretical and internet/Vivo measurements remain unavailable.
+- S8: Added emulator UI smoke for default Balanced, Eco (2 workers/64 MiB OPcache), changing to Performance while running without restart, restart applying Performance (6 workers/128 MiB), and resetting to Balanced. This checks actual FPM config and PHP ini values. Pending emulator verification.
+- Candidate remains 0.2.3 development branch; no release version bumped or published. Claude or any other agent should use the latest checkpoint CI and consult older run logs for failures/results, not rebuild already validated logic unnecessarily.

@@ -86,6 +86,30 @@ jobs:
           Remove-Item Env:SERVER_LEGACY
           ./tools/smoke-windows-desktop.ps1 -PackageDirectory $portable
 
+      - name: Compare Advanced speedup to fixed baseline
+        if: contains(github.event.head_commit.message, '[perf verify]') || needs.release-plan.outputs.tag != ''
+        shell: pwsh
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'speedup-baseline'
+          $baselineSha = '7a8359f98c09fab9f049424bb1a719ad1d488cc0'
+          git fetch --depth=1 origin $baselineSha
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((git rev-parse FETCH_HEAD) -ne $baselineSha) { throw 'Unexpected benchmark baseline' }
+          git worktree add --detach $baseline FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'speedup-baseline-target'
+          Push-Location $baseline
+          try {
+            cargo build --release --locked -p web-server-windows
+            if ($LASTEXITCODE -ne 0) { throw 'Baseline build failed' }
+          } finally {
+            Pop-Location
+          }
+          $portable = Join-Path $env:RUNNER_TEMP 'portable windows'
+          python tools/compare_speedup.py --baseline-exe (Join-Path $env:CARGO_TARGET_DIR 'release/web-server-windows.exe') --candidate-exe (Join-Path $portable 'web-server-advanced-windows.exe') --baseline-ini (Join-Path $baseline 'windows/rust-web-server.ini') --php (Join-Path $portable 'php/php.exe') --router (Join-Path $portable 'router.php')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item Env:CARGO_TARGET_DIR
+
       - name: P1.0 Windows PHP-CGI feasibility (test-only)
         if: needs.release-plan.outputs.tag == '' && !contains(github.event.head_commit.message, '[perf verify]')
         shell: pwsh
