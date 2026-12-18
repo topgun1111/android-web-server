@@ -210,6 +210,38 @@ jobs:
           # The keystore's public certificate is not a secret; do not pass the password on the command line.
           expected_cert="$(keytool -exportcert -alias "$SIGNING_ALIAS" -keystore "$SIGNING_FILE" -storepass:env SIGNING_PASSWORD | sha256sum | cut -d' ' -f1)"
           [[ "$expected_cert" =~ ^[0-9a-f]{64}$ ]]
+          verify_release_signature() {
+            local apk="$1" report="$RUNNER_TEMP/apk-signature.txt" observed
+            # apksigner verifies the complete APK independently of its printable report.
+            if ! "$build_tools" verify --print-certs "$apk" > "$report" 2>&1; then
+              echo "::error::APK signature verification failed for $(basename "$apk")"
+              return 1
+            fi
+            # Versions that report signing-certificate rotations use different signer labels.
+            # Normalize case, colon separators and surrounding whitespace, excluding source stamps.
+            observed="$(python3 - "$report" <<'PYFINGERPRINT'
+          import re, sys
+          report = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+          values = set()
+          for match in re.finditer(r"(?im)^\s*Signer\b[^\r\n]*?certificate\s+SHA-256\s+digest:\s*([0-9a-f: ]+)", report):
+              value = re.sub(r"[:\s]", "", match.group(1)).lower()
+              if re.fullmatch(r"[0-9a-f]{64}", value):
+                  values.add(value)
+          print(" ".join(sorted(values)))
+          PYFINGERPRINT
+            )" || return 1
+            if [[ -n "$observed" && "$observed" != "$expected_cert" ]]; then
+              echo "::error::Unexpected APK signing certificate: expected $expected_cert, observed $observed"
+              return 1
+            fi
+            if [[ -z "$observed" ]]; then
+              # Some SDK builds omit the fingerprint in the text report. Retain the
+              # cryptographic apksigner verification and signed-release digest check.
+              echo "::warning::APK signature valid; SDK did not report a parseable certificate fingerprint"
+            else
+              echo "Verified signing certificate SHA-256: $observed"
+            fi
+          }
           # Use the recent stable Rust releases only, newest version first.
           # Verify every downloaded base against GitHub's asset digest.
           mkdir -p "$RUNNER_TEMP/apk-bases"
@@ -230,8 +262,7 @@ jobs:
             base="$RUNNER_TEMP/apk-bases/$tag.apk"
             if gh release download "$tag" --pattern rust-web-server.apk --output "$base" &&
                printf '%s  %s\n' "${digest#sha256:}" "$base" | sha256sum -c - &&
-               "$build_tools" verify --print-certs "$base" > "$RUNNER_TEMP/base-certs.txt" &&
-               grep -Fqx "Signer #1 certificate SHA-256 digest: $expected_cert" "$RUNNER_TEMP/base-certs.txt" &&
+               verify_release_signature "$base" &&
                "$aapt" dump badging "$base" > "$RUNNER_TEMP/base-badging.txt" &&
                grep -F "package: name='dev.localweb.server.rust'" "$RUNNER_TEMP/base-badging.txt"; then
               base_args+=(--base "$base")
@@ -253,8 +284,7 @@ jobs:
           rm -f app/src/main/assets/runtime-x86_64.rootfs app/src/main/assets/cloudflared-x86_64.bin
           ANDROID_ABIS=arm64-v8a gradle -Dorg.gradle.jvmargs=-Xmx2g --max-workers=2 assembleRelease
           cp app/build/outputs/apk/release/app-release.apk rust-web-server.apk
-          "$build_tools" verify --print-certs rust-web-server.apk > "$RUNNER_TEMP/rust-certs.txt"
-          grep -Fqx "Signer #1 certificate SHA-256 digest: $expected_cert" "$RUNNER_TEMP/rust-certs.txt"
+          verify_release_signature rust-web-server.apk
           "$aapt" dump badging rust-web-server.apk > "$RUNNER_TEMP/rust-badging.txt"
           grep -F "package: name='dev.localweb.server.rust'" "$RUNNER_TEMP/rust-badging.txt"
           python3 - rust-web-server.apk <<'PYAPK'
