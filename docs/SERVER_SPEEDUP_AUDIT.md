@@ -86,3 +86,9 @@ Eco: 2 Tokio workers / 2 PHP workers / 64 MiB OPcache; Balanced default: 2 / 4 /
 ## Next action
 
 Push this implementation checkpoint and audit without release marker to Advanced; retrieve exact commit and CI run IDs; append verification state as evidence arrives.
+
+### Remote checkpoint (2026-12-18)
+
+- Implementation commit: `65a2c2ffcaac53fcbca48800ad1b74192bcfb562` — successfully pushed to Advanced.
+- Verification workflow: [run 50381010199](https://github.com/topgun1111/android-web-server/actions/runs/50381010199), queued at checkpoint. No release requested.
+- Resume by reading that run’s jobs and logs. Fix the first real failure, record evidence in this file, and continue from the existing implementation. All source changes are preserved remotely; no user download or testing is required now.
