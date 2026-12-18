@@ -132,3 +132,11 @@ ve seçimi kullanarak yeniden deneyin. Sunucu REST desteği ve dosya bilgileri
 elveriyorsa yarım dosya kaldığı yerden alınır. Sayfalar FTP listesiyle
 yeniden karşılaştırılır. Yerel site geçici klasörde hazırlanıp tamamlanınca
 yerine alınır; ZIP tamamlanıp doğrulanınca hedefe taşınır.
+
+### Ayarları içe ve dışa aktarma
+
+Android'de Site sekmesindeki **Ayarları dışa aktar** / **Ayarları içe aktar**, Windows'ta Ayarlar menüsündeki aynı seçenekler ile parola korumalı, şifreli bir ayar yedeği kullanılır. Aynı işletim sistemindeki normal ve Advanced sürümler arasında taşınabilir. Kaydedilmiş FTP bağlantı bilgileri ve parolası, Cloudflare alan adı/adresi ve tünel tokeni, GitHub depo/dal tercihleri, site konumu ve işletim sistemine özgü desteklenen uygulama tercihleri yedeklenir. GitHub tokeni uygulama tarafından kalıcı olarak kaydedilmediğinden yedekte bulunmaz.
+
+Yedek oluştururken güçlü, ayrı bir parola belirleyin. Bu parola olmadan ayarlar geri yüklenemez. Yedek herhangi bir yerde düz metin kimlik bilgileri olarak saklanmaz. İçe aktarma mevcut ayarları hedef cihazın kendi güvenli depolamasına kaydeder; işletim sistemine bağlı kimlik bilgisi şifreleme anahtarlarını taşımaz. İçe aktarmadan önce sunucuyu, tünelleri ve eşitleme işlemlerini durdurun. Hedefteki port ve site dizini uyumluluğunu kontrol edin. Aynı Cloudflare tünelini iki sürümde eşzamanlı çalıştırmak trafiği yanlış sunucuya yönlendirebilir. Yedek yükleme işlemi sunucuyu veya tüneli kendiliğinden başlatmaz.
+
+Web sitesi dosyaları ve veritabanları için ayrıca ZIP yedeği kullanın. Geçici önbellekler, oturumlar ve çalışma durumları ayar yedeğinin parçası değildir.

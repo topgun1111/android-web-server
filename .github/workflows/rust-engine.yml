@@ -34,7 +34,7 @@ jobs:
             jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' <<<"$existing"
           else
             gh release create "$tag" --draft --latest=false --target "$GITHUB_SHA" --title "Rust Web Server Advanced $version" \
-              --notes 'Independent Advanced edition, installs alongside Legacy and Rust Web Server. Purple logo, separate data and updater. Default port 8090. Android and Windows partial updates only use compatible Advanced releases.'
+              --notes 'Independent Advanced edition, installs alongside Legacy and Rust Web Server. Purple logo, separate data and updater. Default port 8090. Android and Windows partial updates only use compatible Advanced releases. Password-protected settings export/import includes saved FTP credentials and Cloudflare tunnel settings.'
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -149,6 +149,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Test encrypted Android settings backup
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/settings-test"
+          javac -d "$RUNNER_TEMP/settings-test" app/src/main/java/dev/localweb/server/{SettingsCipher,PortableSettingsRules}.java app/src/test/java/dev/localweb/server/SettingsCipherSmoke.java
+          java -cp "$RUNNER_TEMP/settings-test" dev.localweb.server.SettingsCipherSmoke
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'

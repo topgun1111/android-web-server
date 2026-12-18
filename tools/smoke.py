@@ -239,6 +239,18 @@ tap("Kapat")
 tap("Site")
 assert any(n.get("text") == "Site ZIP’i aktar" for n in screen().iter("node"))
 assert any(n.get("text") == "GitHub’dan siteyi çek" for n in screen().iter("node"))
+# Verify both portable settings actions appear, scrolling the Site content if necessary.
+settings_labels = {"Ayarları dışa aktar", "Ayarları içe aktar"}
+seen_settings = set()
+width, height = map(int, re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))[-1])
+for _ in range(5):
+    seen_settings.update(n.get("text") for n in screen().iter("node"))
+    if settings_labels <= seen_settings:
+        break
+    adb("shell", "input", "swipe", str(width//2), str(height*4//5), str(width//2), str(height*2//5), "400")
+assert settings_labels <= seen_settings, "Portable settings actions are missing"
+# Return to top before switching tabs.
+adb("shell", "input", "swipe", str(width//2), str(height*2//5), str(width//2), str(height*4//5), "300")
 tap("Sürüm")
 assert any(n.get("text") == "Güncellemeleri kontrol et" for n in screen().iter("node"))
 tap("İnternet")
