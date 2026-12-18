@@ -845,3 +845,41 @@ async fn dynamic_compression_respects_all_cache_control_fields() {
         );
     }
 }
+
+/// P2.QA: site klasörü çalışırken kaybolursa (depolama izni geri alındı, SD kart çıktı) sunucu
+/// çökmez, yol sızdırmaz, 5xx/404 ile genel yanıt verir; klasör dönünce kendiliğinden düzelir.
+#[tokio::test]
+async fn site_folder_vanishing_is_survived_and_recovers() {
+    let mut s = Server::start("vanish", |_| {}).await;
+    let site = s.dir.join("site");
+    let parked = s.dir.join("site-parked");
+    assert_eq!(req(s.addr, "GET", "/style.css").await.status, 200);
+
+    fs::rename(&site, &parked).unwrap();
+    for target in ["/style.css", "/big.pdf", "/index.php", "/"] {
+        let r = req(s.addr, "GET", target).await;
+        assert!(
+            matches!(r.status, 404 | 500 | 502 | 503),
+            "{target} gave {}",
+            r.status
+        );
+        let text = r.text();
+        assert!(
+            !text.contains(s.dir.to_string_lossy().as_ref()),
+            "{target} leaked a host path: {text}"
+        );
+    }
+    // Sağlık ucu dinleyicinin ayakta olduğunu söylemeye devam eder.
+    assert_eq!(
+        req(s.addr, "GET", "/_android_server_check").await.status,
+        200
+    );
+
+    fs::rename(&parked, &site).unwrap();
+    let r = req(s.addr, "GET", "/style.css").await;
+    assert_eq!(
+        (r.status, r.body.as_slice()),
+        (200, &b"body{color:red}"[..])
+    );
+    s.shutdown().await.unwrap();
+}

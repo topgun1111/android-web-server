@@ -165,6 +165,36 @@ def main():
                 server.wait(timeout=10)
         assert wait_gone(workers), "PHP workers survived a killed runner"
 
+        # P2.QA soak: 0.2.5 failed on the third start (php-cgi 0xc0000005). Ten orderly start/stop
+        # cycles must each reach READY, serve a PHP page, exit 0 and leave no worker or listener behind.
+        if not legacy and not lan:
+            for cycle in range(1, 11):
+                with subprocess.Popen(command, stdin=subprocess.PIPE) as server:
+                    try:
+                        deadline = time.monotonic() + 30
+                        while True:
+                            if server.poll() is not None:
+                                raise RuntimeError(f"Soak cycle {cycle}: launcher exited early with code {server.returncode}")
+                            try:
+                                with build_opener().open(address, timeout=2) as response:
+                                    assert response.read() == b"sign-in", f"cycle {cycle}"
+                                break
+                            except (URLError, TimeoutError):
+                                if time.monotonic() >= deadline:
+                                    raise
+                                time.sleep(0.1)
+                        workers = [pid for pid, name in child_processes(server.pid) if name.lower() == expected_child]
+                        assert len(workers) == 4, f"cycle {cycle}: {workers}"
+                    finally:
+                        if server.poll() is None:
+                            server.communicate(b"\n", timeout=15)
+                    assert server.returncode == 0, f"cycle {cycle}: exit {server.returncode}"
+                assert wait_gone(workers), f"cycle {cycle}: PHP workers survived"
+                with socket.socket() as probe:
+                    probe.settimeout(1)
+                    assert probe.connect_ex(("127.0.0.1", port)) != 0, f"cycle {cycle}: port still open"
+            print("Soak: 10 start/stop cycles clean", flush=True)
+
 
 if __name__ == "__main__":
     main()
