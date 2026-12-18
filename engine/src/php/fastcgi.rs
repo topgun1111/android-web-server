@@ -1084,8 +1084,7 @@ mod tests {
         });
         let (result, permits) =
             stream_request(addr, 1024, Instant::now() + Duration::from_secs(5)).await;
-        let mut response = result
-            .expect("headers returned before producer finished");
+        let mut response = result.expect("headers returned before producer finished");
         assert_eq!(response.status, 201);
         assert_eq!(response.headers.len(), 2);
         assert_eq!(permits.available_permits(), 0);
