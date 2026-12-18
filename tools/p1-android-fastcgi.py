@@ -55,7 +55,8 @@ echo 'seeded';
 """
 FPM_CONFIG = """[global]
 daemonize = no
-error_log = /proc/self/fd/2
+; Inside PRoot, reopening /proc/self/fd/2 (an app-owned pipe) is denied on Android.
+error_log = {error_log}
 [probe]
 ; Fake guest root via the application's existing PRoot -0, not Android root.
 user = root
@@ -259,7 +260,7 @@ class Probe:
         write(self.site + "/nested space/endpoint.php", FIXTURE)
         write(self.site + "/seed.php", SEED)
         write(self.site + "/rust_probe.php", RUST_FIXTURE)
-        write(self.work + "/fpm.conf", FPM_CONFIG.format(socket=self.guest_socket))
+        write(self.work + "/fpm.conf", FPM_CONFIG.format(socket=self.guest_socket, error_log=self.guest_work + "/fpm-error.log"))
         # nativeLibraryDir can contain "==" (e.g. /data/app/~~abc==/...); toybox env
         # would read such a path as NAME=VALUE. Exec it through sh like production does.
         result = run_as(*self.env, "/system/bin/sh", "-c", 'exec "$@"', "p1-seed", *self.proot, "/usr/bin/php84", "-d", "display_errors=0", "-d",
@@ -354,6 +355,10 @@ class Probe:
                 self.proc.wait(timeout=5)
             tail = Path(self.log.name).read_bytes().decode("utf-8", errors="replace")[-2000:]
             print("P1 FPM launcher diagnostics (synthetic fixture):\n" + tail, flush=True)
+            fpm_log = run_as("tail", "-c", "2000", self.work + "/fpm-error.log", check=False)
+            if fpm_log.returncode == 0 and fpm_log.stdout.strip():
+                print("P1 PHP-FPM error log (synthetic fixture):\n" + fpm_log.stdout.decode("utf-8", errors="replace"),
+                      flush=True)
             self.log.close()
             self.group = self.proc = self.log = None
         # SIGKILL can leave a socket inode; remove only this private probe inode after verifying no live process.
