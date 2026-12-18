@@ -2,6 +2,7 @@ pub mod config;
 pub mod http;
 pub mod php;
 pub mod routes;
+pub mod status;
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};

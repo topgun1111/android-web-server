@@ -33,8 +33,14 @@ jobs:
           if existing="$(gh release view "$tag" --json isDraft,targetCommitish 2>/dev/null)"; then
             jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' <<<"$existing"
           else
+            notes="release-notes/advanced/$version.md"
+            if [[ ! -s "$notes" ]]; then
+              # Sürüme özel not yoksa genel açıklama kullanılır.
+              notes="$RUNNER_TEMP/release-notes.md"
+              printf '%s\n' 'Independent Advanced edition, installs alongside Legacy and Rust Web Server. Purple logo, separate data and updater. Default port 8090. Android and Windows partial updates only use compatible Advanced releases. Password-protected settings export/import includes saved FTP credentials and Cloudflare tunnel settings. Smaller ARM64 Android APKs and optimized compatible delta patches.' > "$notes"
+            fi
             gh release create "$tag" --draft --latest=false --target "$GITHUB_SHA" --title "Rust Web Server Advanced $version" \
-              --notes 'Independent Advanced edition, installs alongside Legacy and Rust Web Server. Purple logo, separate data and updater. Default port 8090. Android and Windows partial updates only use compatible Advanced releases. Password-protected settings export/import includes saved FTP credentials and Cloudflare tunnel settings. Smaller ARM64 Android APKs and optimized compatible delta patches.'
+              --notes-file "$notes"
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
