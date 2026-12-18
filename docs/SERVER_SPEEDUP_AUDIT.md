@@ -110,3 +110,17 @@ Push this implementation checkpoint and audit without release marker to Advanced
 - S8: Added emulator UI smoke for default Balanced, Eco (2 workers/64 MiB OPcache), changing to Performance while running without restart, restart applying Performance (6 workers/128 MiB), and resetting to Balanced. This checks actual FPM config and PHP ini values. Pending emulator verification.
 - Candidate remains 0.2.3 development branch; no release version bumped or published. Claude or any other agent should use the latest checkpoint CI and consult older run logs for failures/results, not rebuild already validated logic unnecessarily.
 - Third implementation checkpoint: `9b177f040146001d49ebe1b6cdd92adee9e968fb` pushed successfully. [Verification run 50382165879](https://github.com/topgun1111/android-web-server/actions/runs/50382165879) queued. This run contains the baseline comparison and profile acceptance. The immediately preceding run 50381691524 remains useful for diagnosing packaged Windows and Android tests, but only the latest code should be considered release candidate.
+
+### Actual Windows benchmark evidence (run 50381691524, job 155436009029)
+
+- All 87 Windows Rust workspace tests passed and packaged runtime reached READY. The real PHP-CGI OPcache assertion passed (the benchmark follows it), as did private PHP non-compression, explicit-public PHP gzip and cookie bypass, 304 revalidation, range 206/416, HEAD and response-integrity checks.
+- Synthetic CSS 94,500 -> 932 bytes (99.01% reduction); at 20 Mbps theoretical payload-only time 37.8 -> 0.37 ms. Public PHP fixture 60,000 -> 440 bytes. These are intentionally repetitive test fixtures, not production website compression ratios.
+- 24 mixed requests at each concurrency:
+
+| Concurrency | Header p50 / p95 ms | Total p50 / p95 / p99 ms | Requests/s | Bytes |
+|---|---|---|---|---|
+| 1 | 14.86 / 16.16 | 15.13 / 17.20 / 17.47 | 71.98 | 2,355,744 |
+| 4 | 2.38 / 22.03 | 3.08 / 22.04 / 22.91 | 654.08 | 2,355,744 |
+| 16 | 4.55 / 16.28 | 5.22 / 20.72 / 21.14 | 647.19 | 2,355,744 |
+
+- Observed from live CI logs before the job finished. Windows LAN, legacy mode, desktop and shutdown assertions must still be confirmed from final job conclusion. Latest run 50382165879 adds fixed-baseline measurement. Do not claim the CSS savings translate directly to page-load gains.
