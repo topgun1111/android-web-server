@@ -1,8 +1,29 @@
-"""Normalize Docker tar metadata without extracting or changing file contents."""
+"""Normalize Docker tar metadata and the apk package-install log timestamp."""
 import argparse
 import gzip
 import io
+import re
 import tarfile
+
+
+APK_LOG = "var/log/apk.log"
+MAX_APK_LOG_SIZE = 1024 * 1024
+TRANSIENT_PAX_HEADERS = ("mtime", "atime", "ctime", "LIBARCHIVE.creationtime")
+# Alpine embeds the wall-clock time of each apk command in this build-only log.
+# Keep the exact command, package versions, output and every other byte, changing
+# just the reproducibility-breaking timestamp to a conspicuously synthetic one.
+APK_LOG_TIMESTAMP = re.compile(
+    rb"(?m)^(Running `apk [^`\r\n]+` at )[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    rb" [0-9]{2}:[0-9]{2}:[0-9]{2}(?=\r?$)"
+)
+
+
+def is_apk_log(member):
+    return member.isfile() and member.name.removeprefix("./") == APK_LOG
+
+
+def normalize_apk_log(data):
+    return APK_LOG_TIMESTAMP.sub(rb"\g<1>1970-01-01 00:00:00", data)
 
 
 def normalize(source, destination):
@@ -30,10 +51,15 @@ def normalize(source, destination):
                             continue
                         item.mtime = 0
                         item.pax_headers = {k: v for k, v in item.pax_headers.items()
-                                            if k not in ("mtime", "atime", "ctime", "LIBARCHIVE.creationtime")}
+                                            if k not in TRANSIENT_PAX_HEADERS}
                         data = inp.extractfile(item) if item.isfile() else None
                         try:
-                            out.addfile(item, data)
+                            if is_apk_log(item) and item.size <= MAX_APK_LOG_SIZE:
+                                # A same-length transform keeps member metadata intact.
+                                with io.BytesIO(normalize_apk_log(data.read())) as log:
+                                    out.addfile(item, log)
+                            else:
+                                out.addfile(item, data)
                         finally:
                             if data is not None:
                                 data.close()

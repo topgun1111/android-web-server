@@ -7,6 +7,7 @@ trap 'sudo rm -rf "$work"' EXIT
 cd "$work"
 python3 "$root/tools/delta.py" --self-test
 python3 "$root/tools/canonical_rootfs.py" --self-test
+python3 "$root/tools/reuse_runtime.py" --self-test
 curl -fsSL --retry 2 "$release/SHA256SUMS" -o SHA256SUMS
 curl -fsSL --retry 2 https://curl.se/ca/cacert.pem -o "$root/app/src/main/assets/ftp-ca.pem"
 if (($# == 0)); then set -- arm64-v8a x86_64; fi
