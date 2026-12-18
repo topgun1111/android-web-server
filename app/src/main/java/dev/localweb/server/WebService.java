@@ -22,6 +22,14 @@ public final class WebService extends Service {
     private int serverGroup;
     private boolean engine;
     private volatile boolean cancelled;
+    /** Motor PHP'yi yeniden başlatırken true; HTTP dinleyicisi açık kalır (ready değişmez). */
+    static volatile boolean degraded;
+    /** Hizmetin kendi yeniden denemeleri (elapsedRealtime); 10 dakikada en çok 3. */
+    private final ArrayDeque<Long> retries = new ArrayDeque<>();
+    private static final int MAX_RETRIES = 3;
+    private static final long RETRY_WINDOW_MS = 10 * 60 * 1000L, RETRY_DELAY_MS = 5000L;
+    /** Son protokol dışı çıktı satırı (başlatma hatası metni için). */
+    private String lastLine;
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
@@ -38,112 +46,71 @@ public final class WebService extends Service {
                 .setContentText("PHP hazırlanıyor…").setSmallIcon(android.R.drawable.stat_notify_sync)
                 .setContentIntent(open).setOngoing(true).build());
         WORK.execute(() -> runServer(id));
+        // NOT_STICKY: Android süreci öldürürse kullanıcının haberi olmadan yeniden başlatılmaz.
         return START_NOT_STICKY;
     }
 
+    private void notifyStatus(String text) {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        manager.notify(1, new Notification.Builder(this, "server").setContentTitle(getString(R.string.app_name))
+                .setContentText(text).setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setContentIntent(open).setOngoing(true).build());
+    }
+
+    /** AWS_STATE=READY veya AWS_RUST_HTTP=ready; hangisi önce gelirse. Tekrar çağrılması zararsız. */
+    private void markReady() {
+        if (ready && !degraded) return;
+        boolean recovered = ready;
+        ready = true;
+        degraded = false;
+        status = "Sunucu hazır: http://127.0.0.1:" + port;
+        Diagnostics.add(recovered ? "PHP yeniden hazır" : "PHP dinlemeye başladı");
+        notifyStatus(status);
+    }
+
+    /** Motor modu çıkış kodları: engine/src/status.rs içindeki sözleşme. */
+    private static boolean retryable(int code) { return code == 3 || code == 5; }
+
     private void runServer(int id) {
         try {
-            RuntimeFiles.prepare(this);
-            RuntimeFiles.requireExternal(this);
-            File site = RuntimeFiles.site(this);
-            if (!site.isDirectory()) throw new IOException("Önce site ZIP dosyasını aktarın.");
-            port = choosePort();
-            Diagnostics.add("Yerel port seçildi: " + port);
-            String libs = getApplicationInfo().nativeLibraryDir;
-            File runtime = RuntimeFiles.runtime(this);
-            List<String> proot = Arrays.asList(libs + "/libproot.so", "-0", "--kill-on-exit",
-                    "-r", runtime.getPath(), "-w", "/site",
-                    "-b", "/dev", "-b", "/proc", "-b", site.getPath()+":/site");
-            File engineDir = new File(runtime, ENGINE_DIR);
-            File socket = new File(engineDir, "fpm.sock");
-            engine = !getSharedPreferences("server", MODE_PRIVATE).getBoolean("legacyPhpServer", false);
-            if (engine && !new File(runtime, RuntimeFiles.FPM).isFile()) {
-                engine = false;
-                Diagnostics.add("PHP-FPM bulunamadı; eski PHP sunucusu kullanılıyor");
-            } else if (engine && socket.getPath().getBytes(java.nio.charset.StandardCharsets.UTF_8).length >= 108) {
-                engine = false;
-                Diagnostics.add("Soket yolu çok uzun; eski PHP sunucusu kullanılıyor");
-            }
-            List<String> command = new ArrayList<>();
-            if (engine) {
-                // Rust dinler ve statik dosyaları verir; PHP sayfaları PRoot içindeki php-fpm84'e gider.
-                killFpm(engineDir);
-                writeFpmConfig(engineDir);
-                command.addAll(Arrays.asList(libs + "/libwebserver_runner.so", "--engine",
-                        "--listen", "127.0.0.1:" + port, "--site", site.getPath(), "--php-root", "/site",
-                        "--fpm-socket", socket.getPath(), "--fpm-log", new File(engineDir, "fpm-error.log").getPath(),
-                        "--fpm-pid", new File(engineDir, "fpm.pid").getPath(),
-                        "--workers", String.valueOf(FPM_WORKERS), "--exit-on-stdin-eof", "--"));
-                command.addAll(proot);
-                command.addAll(Arrays.asList("/usr/sbin/php-fpm84", "-F", "-R", "-y", "/" + ENGINE_DIR + "/fpm.conf"));
-                Diagnostics.add("Rust HTTP motoru + PHP-FPM başlatılıyor");
-            } else {
-                command.addAll(proot);
-                command.addAll(Arrays.asList("/usr/bin/php84", "-d", "display_errors=0",
-                        "-d", "session.save_path=/tmp/sessions", "-S", "127.0.0.1:" + port, "-t", "/site", "/router.php"));
-                command.add(0, libs + "/libwebserver_runner.so");
-            }
-            // Start a new session so all forked PHP workers belong to a private group.
-            // The shell reports its real PID before exec; it becomes the group leader.
-            command.addAll(0, Arrays.asList("/system/bin/toybox", "setsid", "/system/bin/sh", "-c",
-                    "printf 'AWS_GROUP=%s\\n' \"$$\"; exec \"$@\"", "aws-server"));
-            ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
-            if (!engine) builder.environment().put("PHP_CLI_SERVER_WORKERS", "4");
-            builder.environment().put("PROOT_LOADER", libs + "/libproot-loader.so");
-            builder.environment().put("PROOT_TMP_DIR", getCacheDir().getPath());
-            builder.environment().put("PROOT_NO_SECCOMP", "1");
-            synchronized (this) {
-                if (cancelled) return;
-                process = builder.start();
-            }
-            try (BufferedReader lines = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-                String line;
-                while ((line = lines.readLine()) != null) {
-                    if (line.matches("AWS_GROUP=[0-9]+")) {
-                        synchronized (this) {
-                            serverGroup = Integer.parseInt(line.substring("AWS_GROUP=".length()));
-                            if (serverGroup <= 1) throw new IOException("Invalid PHP process group");
-                            if (cancelled) stopGroup();
-                        }
-                        continue;
+            while (true) {
+                int exitCode;
+                try {
+                    exitCode = runOnce();
+                } catch (Exception error) {
+                    exitCode = -1;
+                    if (!cancelled) {
+                        status = "Sunucu hatası: " + error.getMessage();
+                        Diagnostics.add("Başlatma hatası: " + error.getClass().getSimpleName());
                     }
-                    if (cancelled) continue;
-                    if (line.equals("AWS_RUST_RUNNER=started")) {
-                        android.util.Log.i("LocalWebServer", "Rust PHP runner started");
-                        continue;
-                    }
-                    if (!ready && (engine ? line.equals("AWS_RUST_HTTP=ready")
-                            : line.contains("Development Server") && line.contains("started"))) {
-                        ready = true;
-                        status = "Sunucu hazır: http://127.0.0.1:" + port;
-                        Diagnostics.add("PHP dinlemeye başladı");
-                        NotificationManager manager = getSystemService(NotificationManager.class);
-                        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-                        manager.notify(1, new Notification.Builder(this, "server").setContentTitle(getString(R.string.app_name))
-                                .setContentText(status).setSmallIcon(android.R.drawable.stat_notify_sync)
-                                .setContentIntent(open).setOngoing(true).build());
-                    } else if (line.contains("[AWS] ")) {
-                        String event = line.substring(line.indexOf("[AWS] ") + 6);
-                        if (event.matches("(GET|HEAD|POST|OTHER) (portal|php|static) (başladı #[0-9a-f]+|HTTP [0-9]{3} · [0-9]+ ms #[0-9a-f]+)")) {
-                            Diagnostics.add(event);
-                            if (event.startsWith("POST ")) status = event;
-                        }
-                    } else if (!ready || line.contains("PHP Fatal error")) {
-                        status = line;
-                        if (line.contains("PHP Fatal error")) Diagnostics.add("PHP ölümcül hata bildirdi");
-                    }
+                } finally {
+                    // Her denemeden sonra (yeniden denemeden önce de) grup ve FPM temizlenir.
+                    TunnelManager.stop();
+                    synchronized (this) { stopGroup(); }
+                    ready = false;
+                    degraded = false;
+                    port = 0;
                 }
+                if (cancelled || !engine || !retryable(exitCode)) break;
+                long now = android.os.SystemClock.elapsedRealtime();
+                while (!retries.isEmpty() && now - retries.peekFirst() > RETRY_WINDOW_MS) retries.removeFirst();
+                if (retries.size() >= MAX_RETRIES) {
+                    status = "Sunucu tekrar tekrar durdu; Tanılama'ya bakın";
+                    Diagnostics.add("Yeniden deneme sınırı doldu (10 dakikada " + MAX_RETRIES + ")");
+                    break;
+                }
+                retries.addLast(now);
+                status = "Sunucu durdu; 5 sn sonra yeniden başlatılıyor (" + retries.size() + "/" + MAX_RETRIES + ")…";
+                Diagnostics.add("Otomatik yeniden başlatma " + retries.size() + "/" + MAX_RETRIES + " (çıkış kodu " + exitCode + ")");
+                notifyStatus(status);
+                for (int i = 0; i < RETRY_DELAY_MS / 250 && !cancelled; i++) Thread.sleep(250);
+                if (cancelled) break;
+                status = "PHP hazırlanıyor…";
+                notifyStatus(status);
             }
-            if (!cancelled) {
-                int exitCode = process.waitFor();
-                Diagnostics.add("PHP işlem çıkış kodu: " + exitCode);
-                if (exitCode == 0) status = "Sunucu kapalı";
-            }
-        } catch (Exception error) {
-            if (!cancelled) {
-                status = "Sunucu hatası: " + error.getMessage();
-                Diagnostics.add("Başlatma hatası: " + error.getClass().getSimpleName());
-            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
         } finally {
             TunnelManager.stop();
             synchronized (this) {
@@ -151,10 +118,144 @@ public final class WebService extends Service {
                 stopGroup();
             }
             ready = false;
+            degraded = false;
             port = 0;
             if (cancelled) status = "Sunucu kapalı";
             active = false;
             if (!cancelled) stopSelf(id);
+        }
+    }
+
+    /** Çalıştırıcıyı bir kez başlatır ve bitene kadar okur; çıkış kodunu döndürür (iptalde -1). */
+    private int runOnce() throws Exception {
+        lastLine = null;
+        RuntimeFiles.prepare(this);
+        RuntimeFiles.requireExternal(this);
+        File site = RuntimeFiles.site(this);
+        if (!site.isDirectory()) throw new IOException("Önce site ZIP dosyasını aktarın.");
+        port = choosePort();
+        Diagnostics.add("Yerel port seçildi: " + port);
+        String libs = getApplicationInfo().nativeLibraryDir;
+        File runtime = RuntimeFiles.runtime(this);
+        List<String> proot = Arrays.asList(libs + "/libproot.so", "-0", "--kill-on-exit",
+                "-r", runtime.getPath(), "-w", "/site",
+                "-b", "/dev", "-b", "/proc", "-b", site.getPath()+":/site");
+        File engineDir = new File(runtime, ENGINE_DIR);
+        File socket = new File(engineDir, "fpm.sock");
+        engine = !getSharedPreferences("server", MODE_PRIVATE).getBoolean("legacyPhpServer", false);
+        if (engine && !new File(runtime, RuntimeFiles.FPM).isFile()) {
+            engine = false;
+            Diagnostics.add("PHP-FPM bulunamadı; eski PHP sunucusu kullanılıyor");
+        } else if (engine && socket.getPath().getBytes(java.nio.charset.StandardCharsets.UTF_8).length >= 108) {
+            engine = false;
+            Diagnostics.add("Soket yolu çok uzun; eski PHP sunucusu kullanılıyor");
+        }
+        List<String> command = new ArrayList<>();
+        if (engine) {
+            // Rust dinler ve statik dosyaları verir; PHP sayfaları PRoot içindeki php-fpm84'e gider.
+            killFpm(engineDir);
+            writeFpmConfig(engineDir);
+            command.addAll(Arrays.asList(libs + "/libwebserver_runner.so", "--engine",
+                    "--listen", "127.0.0.1:" + port, "--site", site.getPath(), "--php-root", "/site",
+                    "--fpm-socket", socket.getPath(), "--fpm-log", new File(engineDir, "fpm-error.log").getPath(),
+                    "--fpm-pid", new File(engineDir, "fpm.pid").getPath(),
+                    "--workers", String.valueOf(FPM_WORKERS), "--exit-on-stdin-eof", "--"));
+            command.addAll(proot);
+            command.addAll(Arrays.asList("/usr/sbin/php-fpm84", "-F", "-R", "-y", "/" + ENGINE_DIR + "/fpm.conf"));
+            Diagnostics.add("Rust HTTP motoru + PHP-FPM başlatılıyor");
+        } else {
+            command.addAll(proot);
+            command.addAll(Arrays.asList("/usr/bin/php84", "-d", "display_errors=0",
+                    "-d", "session.save_path=/tmp/sessions", "-S", "127.0.0.1:" + port, "-t", "/site", "/router.php"));
+            command.add(0, libs + "/libwebserver_runner.so");
+        }
+        // Start a new session so all forked PHP workers belong to a private group.
+        // The shell reports its real PID before exec; it becomes the group leader.
+        command.addAll(0, Arrays.asList("/system/bin/toybox", "setsid", "/system/bin/sh", "-c",
+                "printf 'AWS_GROUP=%s\\n' \"$$\"; exec \"$@\"", "aws-server"));
+        ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
+        if (!engine) builder.environment().put("PHP_CLI_SERVER_WORKERS", "4");
+        builder.environment().put("PROOT_LOADER", libs + "/libproot-loader.so");
+        builder.environment().put("PROOT_TMP_DIR", getCacheDir().getPath());
+        builder.environment().put("PROOT_NO_SECCOMP", "1");
+        synchronized (this) {
+            if (cancelled) return -1;
+            process = builder.start();
+        }
+        try (BufferedReader lines = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+            String line;
+            while ((line = lines.readLine()) != null) {
+                if (line.matches("AWS_GROUP=[0-9]+")) {
+                    synchronized (this) {
+                        serverGroup = Integer.parseInt(line.substring("AWS_GROUP=".length()));
+                        if (serverGroup <= 1) throw new IOException("Invalid PHP process group");
+                        if (cancelled) stopGroup();
+                    }
+                    continue;
+                }
+                if (cancelled) continue;
+                if (line.equals("AWS_RUST_RUNNER=started")) {
+                    android.util.Log.i("LocalWebServer", "Rust PHP runner started");
+                    continue;
+                }
+                if (engine && line.startsWith("AWS_STATE=")) {
+                    onState(line.substring("AWS_STATE=".length()));
+                    continue;
+                }
+                if (engine ? line.equals("AWS_RUST_HTTP=ready")
+                        : !ready && line.contains("Development Server") && line.contains("started")) {
+                    markReady();
+                } else if (line.contains("[AWS] ")) {
+                    String event = line.substring(line.indexOf("[AWS] ") + 6);
+                    if (event.matches("(GET|HEAD|POST|OTHER) (portal|php|static) (başladı #[0-9a-f]+|HTTP [0-9]{3} · [0-9]+ ms #[0-9a-f]+)")) {
+                        Diagnostics.add(event);
+                        if (event.startsWith("POST ")) status = event;
+                    }
+                } else if (!ready || line.contains("PHP Fatal error")) {
+                    status = line;
+                    lastLine = line;
+                    if (line.contains("PHP Fatal error")) Diagnostics.add("PHP ölümcül hata bildirdi");
+                }
+            }
+        }
+        if (cancelled) return -1;
+        int exitCode = process.waitFor();
+        Diagnostics.add("PHP işlem çıkış kodu: " + exitCode);
+        if (exitCode == 0) status = "Sunucu kapalı";
+        else if (engine && exitCode == 4) status = "Bağlantı noktası kullanımda";
+        else if (engine && exitCode == 1) status = lastLine == null
+                ? "Sunucu başlatılamadı; Tanılama'ya bakın" : "Sunucu başlatılamadı: " + lastLine;
+        return exitCode;
+    }
+
+    /** Çalıştırıcının AWS_STATE satırları (engine/src/status.rs). */
+    private void onState(String value) {
+        int space = value.indexOf(' ');
+        String state = space < 0 ? value : value.substring(0, space);
+        String reason = space < 0 ? "" : value.substring(space + 1).trim();
+        switch (state) {
+            case "READY":
+                markReady();
+                break;
+            case "DEGRADED":
+                Diagnostics.add("PHP sorunu: " + (reason.isEmpty() ? "neden bildirilmedi" : reason));
+                if (!degraded) {
+                    degraded = true;
+                    status = "PHP yeniden başlatılıyor…";
+                    notifyStatus(status);
+                }
+                break;
+            case "STOPPING":
+                Diagnostics.add("Motor durduruluyor");
+                break;
+            case "STOPPED":
+                Diagnostics.add("Motor durdu");
+                break;
+            case "STARTING":
+                Diagnostics.add("Motor başlatılıyor");
+                break;
+            default:
+                break;
         }
     }
 
@@ -234,6 +335,7 @@ public final class WebService extends Service {
     }
 
     @Override public synchronized void onDestroy() {
+        // Durdur: yeniden deneme döngüsü bunu görür ve bir daha başlatmaz.
         cancelled = true;
         TunnelManager.stop();
         Diagnostics.add("Sunucu hizmeti durdu");

@@ -290,3 +290,111 @@ for _ in range(12):
 else:
     raise AssertionError("Cloudflared Android runtime compatibility test did not pass")
 print("Android PHP server, session login, in-app connection probe and offline tunnel client passed")
+
+
+# P2.3: PHP-FPM recovery, manual stop stays stopped, optional start on boot.
+def ui_texts():
+    return [n.get("text", "") for n in screen().iter("node") if n.get("text")]
+
+
+def fpm_master_pid():
+    # run-as sees only this app's processes; PRoot does not virtualize PIDs.
+    # Anchored match: the runner and PRoot also carry "php-fpm84" in their arguments.
+    script = ("for d in /proc/[0-9]*; do c=$(tr '\\0' ' ' < $d/cmdline 2>/dev/null); "
+              "case \"$c\" in php-fpm:*pool*) ;; php-fpm*|/usr/sbin/php-fpm*) echo ${d#/proc/};; esac; done")
+    out = subprocess.run(["adb", "shell", "-T", f"run-as {PACKAGE} sh"], input=script,
+                         text=True, capture_output=True, timeout=60).stdout
+    pids = [int(p) for p in out.split() if p.isdigit()]
+    return pids[0] if pids else None
+
+
+def php_ok():
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8090/", timeout=2) as response:
+            return response.read() == b"php-OK"
+    except OSError:
+        return False
+
+
+tap("Sunucu")
+assert php_ok(), "Server was not running before the recovery test"
+old_pid = fpm_master_pid()
+assert old_pid, "php-fpm master process not found under the app uid"
+adb("shell", "run-as", PACKAGE, "kill", "-9", str(old_pid))
+started = time.monotonic()
+saw_degraded = False
+recovered = False
+while time.monotonic() - started < 20:
+    if any("PHP yeniden başlatılıyor" in t for t in ui_texts()):
+        saw_degraded = True
+    if php_ok():
+        recovered = True
+        break
+    time.sleep(0.5)
+assert recovered, "PHP pages did not work again within 20 s after killing php-fpm"
+new_pid = fpm_master_pid()
+assert new_pid and new_pid != old_pid, "php-fpm was not restarted"
+print(f"PHP-FPM recovered in {time.monotonic() - started:.1f} s; "
+      + ("status showed 'PHP yeniden başlatılıyor…'" if saw_degraded else "degraded status not observed (too brief)"))
+for _ in range(20):
+    if any(t.startswith("Sunucu hazır") for t in ui_texts()):
+        break
+    time.sleep(0.5)
+else:
+    raise AssertionError("Status did not return to 'Sunucu hazır' after recovery")
+
+# Durdur: the service must not restart the runner on its own.
+stop_site()
+for _ in range(20):
+    assert not php_ok(), "Server restarted after the user pressed Durdur"
+    assert any(t.casefold() == "başlat" for t in ui_texts()), "Service became active again after Durdur"
+    time.sleep(0.5)
+print("Manual stop stayed stopped for 10 s")
+
+# Optional start on boot (default off).
+BOOT_LABEL = "Telefon açılınca sunucuyu başlat"
+
+
+def boot_checked():
+    node = next((n for n in screen().iter("node") if n.get("text") == BOOT_LABEL), None)
+    assert node is not None, "Boot setting is missing"
+    return node.get("checked") == "true"
+
+
+assert not boot_checked(), "Boot setting must default to off"
+tap(BOOT_LABEL)
+assert boot_checked()
+adb("shell", "input", "keyevent", "KEYCODE_HOME")
+broadcast = ["am", "broadcast", "-a", "android.intent.action.BOOT_COMPLETED", "-p", PACKAGE]
+sent = False
+for prefix in ([], ["su", "0"]):
+    result = subprocess.run(["adb", "shell", *prefix, *broadcast], text=True, capture_output=True, timeout=60)
+    output = result.stdout + result.stderr
+    if result.returncode == 0 and "Exception" not in output and "Permission Denial" not in output:
+        sent = True
+        break
+if not sent:
+    print("NOTE: BOOT_COMPLETED broadcast is protected on this emulator (no root); boot start check skipped")
+else:
+    # A manual broadcast lacks the real boot FGS exemption, so either outcome is valid.
+    deadline = time.monotonic() + 75
+    outcome = None
+    while time.monotonic() < deadline and outcome is None:
+        if php_ok():
+            outcome = "server"
+        elif "Sunucuyu başlatmak için dokun" in adb("shell", "dumpsys", "notification", "--noredact"):
+            outcome = "notification"
+        else:
+            time.sleep(2)
+    assert outcome, "Neither the server nor the tap-to-start notification appeared after BOOT_COMPLETED"
+    print(f"Boot setting: {outcome} appeared after BOOT_COMPLETED")
+open_app(PACKAGE)
+# The internet tunnel must never start from boot.
+tap("İnternet")
+assert any(t == "İnterneti aç" for t in ui_texts()), "Tunnel became active after boot"
+tap("Sunucu")
+if any(t.casefold() == "durdur" for t in ui_texts()):
+    stop_site()
+tap(BOOT_LABEL)
+assert not boot_checked(), "Boot setting could not be turned off again"
+print("P2.3 recovery, manual stop and boot setting checks passed")
