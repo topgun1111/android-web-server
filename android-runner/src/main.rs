@@ -1,4 +1,5 @@
 use std::env;
+use std::ffi::OsString;
 use std::io;
 use std::process::{Command, ExitCode, Stdio};
 use std::thread;
@@ -6,8 +7,11 @@ use std::time::Duration;
 
 use web_server_engine::Server;
 
-fn run() -> io::Result<ExitCode> {
-    let mut args = env::args_os().skip(1);
+#[cfg(unix)]
+mod engine_mode;
+
+/// Eski yol (yedek): argümanlar doğrudan çalışma zamanı komutudur (php -S).
+fn run_legacy(mut args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> {
     let executable = args.next().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "missing PHP runtime command")
     })?;
@@ -27,6 +31,21 @@ fn run() -> io::Result<ExitCode> {
         }
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+fn run() -> io::Result<ExitCode> {
+    let mut args = env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|first| first == "--engine") {
+        args.next();
+        #[cfg(unix)]
+        return engine_mode::run(args.collect());
+        #[cfg(not(unix))]
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "--engine mode needs Unix sockets",
+        ));
+    }
+    run_legacy(args)
 }
 
 fn main() -> ExitCode {

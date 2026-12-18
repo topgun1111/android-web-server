@@ -157,6 +157,9 @@ jobs:
       - run: cargo test --locked -p web-server-engine
       - run: cargo check --locked -p web-server-engine --target aarch64-linux-android
       - run: cargo check --locked -p web-server-engine --target x86_64-linux-android
+      - run: cargo test --locked -p web-server-android-runner
+      - run: cargo check --locked -p web-server-android-runner --target aarch64-linux-android
+      - run: cargo check --locked -p web-server-android-runner --target x86_64-linux-android
       - run: cargo test --locked -p p1-fastcgi-probe
       - run: cargo check --locked -p p1-fastcgi-probe --target aarch64-linux-android
       - run: cargo check --locked -p p1-fastcgi-probe --target x86_64-linux-android
