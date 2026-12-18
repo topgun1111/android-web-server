@@ -12,6 +12,7 @@ internal static class SiteArchiveSmoke
         Directory.CreateDirectory(root);
         try
         {
+            TestPortableSettings(root);
             VerifyFtpDialog(root);
             TestPartialRuntime(root);
             var incoming = Path.Combine(root, "incoming.zip");
@@ -67,6 +68,78 @@ internal static class SiteArchiveSmoke
             Console.WriteLine("ZIP import, record preservation, backup, restore and invalid ZIP protection passed.");
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    private static void TestPortableSettings(string root)
+    {
+        // Independent fixed fixture: PBKDF2-HMAC-SHA256 600,000, salt bytes 0..15, IV 16..31.
+        // Generated using Python hashlib/HMAC and cryptography AES-CBC, not the implementation under test.
+        var fixedFixture = Convert.FromBase64String(
+            "UldTV0lOMDEAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eH9w7NYYOOWoChUtJdI63atzr/VnEgLEsI6hGrCZxp3nTXvz/M6V2pvfL5PfoyiQ6vXmeY+6U7mD98un4uUmbV/P7tj1zC/XyQTCrVqr6If9YKQ5A+VwKsgTNy7ZYCQ75HZAPy+h0cgSwulst5JXFt5BqT/AXGRswLfzVMit/MFe8yQxpaFln6EOHla30F2UjNM5wLAKD3Fcp9nqMYQea/PGJykj43zuYCJgSdMyKwwWvTvvn0V2SE0x/e9SJzraKdA==");
+        var fixedDecoded = PortableSettings.Decrypt(fixedFixture, "known fixture password");
+        Assert((int)fixedDecoded["port"] == 8091 && fixedDecoded["ftp"] == null && fixedDecoded["tunnel"] == null,
+            "Settings encryption format did not decode the independent known-answer fixture.");
+        const string backupPassword = "fake backup password only for tests";
+        const string ftpPassword = "fake FTP password & Unicode şifre";
+        const string cloudflareToken = "fake-cloudflare-token-for-testing";
+        var settings = new Dictionary<string, object> {
+            { "port", 8081 }, { "tray", true }, { "lan", false }, { "startup", false },
+            { "site", @"C:\Test-Site" },
+            { "ftp", new Dictionary<string, object> {
+                { "host", "ftp.example.test" }, { "port", 21 }, { "user", "fixture" }, { "password", ftpPassword },
+                { "tls", true }, { "folder", "/public" }, { "mode", "list" }
+            } },
+            { "github", new Dictionary<string, object> { { "repository", "example/site" }, { "ref", "main" } } },
+            { "tunnel", new Dictionary<string, object> {
+                { "binary", "" }, { "address", "https://test.example.test/" }, { "token", cloudflareToken }
+            } }
+        };
+        var encrypted = PortableSettings.Encrypt(settings, backupPassword);
+        var path = Path.Combine(root, "settings.rwsbak");
+        PortableSettings.AtomicWrite(path, encrypted);
+        var roundtrip = PortableSettings.Decrypt(PortableSettings.Read(path), backupPassword);
+        Assert((int)roundtrip["port"] == 8081 && (bool)roundtrip["tray"] && !(bool)roundtrip["lan"] &&
+            !(bool)roundtrip["startup"] && (string)roundtrip["site"] == @"C:\Test-Site",
+            "Settings backup did not restore general settings.");
+        var restoredGitHub = (Dictionary<string, object>)roundtrip["github"];
+        Assert((string)restoredGitHub["repository"] == "example/site" && (string)restoredGitHub["ref"] == "main",
+            "Settings backup did not restore GitHub settings.");
+        var ftp = (Dictionary<string, object>)roundtrip["ftp"];
+        var tunnel = (Dictionary<string, object>)roundtrip["tunnel"];
+        Assert((string)ftp["password"] == ftpPassword && (string)ftp["host"] == "ftp.example.test" &&
+            (int)ftp["port"] == 21 && (string)ftp["user"] == "fixture" && (bool)ftp["tls"] &&
+            (string)ftp["folder"] == "/public" && (string)ftp["mode"] == "list" &&
+            (string)tunnel["token"] == cloudflareToken && (string)tunnel["binary"] == "" &&
+            (string)tunnel["address"] == "https://test.example.test/",
+            "Settings backup lost FTP or Cloudflare profile fields.");
+        var onDisk = System.Text.Encoding.UTF8.GetString(encrypted);
+        Assert(!onDisk.Contains(ftpPassword) && !onDisk.Contains(cloudflareToken) && !onDisk.Contains(backupPassword),
+            "Settings backup contained unencrypted credentials.");
+        RejectSettings(() => PortableSettings.Decrypt(encrypted, "incorrect backup password"), "Wrong password accepted.");
+        var tampered = (byte[])encrypted.Clone();
+        tampered[40] ^= 1;
+        RejectSettings(() => PortableSettings.Decrypt(tampered, backupPassword), "Altered ciphertext accepted.");
+        tampered = (byte[])encrypted.Clone();
+        tampered[25] ^= 1;
+        RejectSettings(() => PortableSettings.Decrypt(tampered, backupPassword), "Altered authenticated IV accepted.");
+        RejectSettings(() => PortableSettings.Decrypt(System.Text.Encoding.UTF8.GetBytes(PortableSettings.Encode(settings)), backupPassword),
+            "Plaintext settings accepted.");
+        RejectSettings(() => PortableSettings.Decrypt(new byte[PortableSettings.MaxFileBytes + 1], backupPassword),
+            "Oversized settings accepted.");
+        var json = PortableSettings.Encode(settings);
+        RejectSettings(() => PortableSettings.Decode(json.Replace("\"schema\":1", "\"schema\":2")), "Unknown schema accepted.");
+        RejectSettings(() => PortableSettings.Decode(json.Replace("\"port\":8081", "\"port\":1")), "Invalid port accepted.");
+        settings["unknown"] = true;
+        RejectSettings(() => PortableSettings.Encode(settings), "Unknown settings field accepted.");
+        Console.WriteLine("Encrypted portable settings: credentials, validation, wrong password and tamper rejection passed.");
+    }
+
+    private static void RejectSettings(Action action, string message)
+    {
+        try { action(); }
+        catch (CryptographicException) { return; }
+        catch (InvalidDataException) { return; }
+        throw new InvalidOperationException(message);
     }
 
     // A WinForms control installs a UI synchronization context on its thread.

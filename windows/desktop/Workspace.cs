@@ -50,6 +50,7 @@ internal sealed partial class ServerWindow
 
     private void SaveSettings()
     {
+        if (applyingPortableSettings) return;
         try
         {
             using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))

@@ -16,7 +16,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 
 public final class MainActivity extends Activity {
-    private static final int IMPORT = 7, ALLOW_INSTALL = 8, BACKUP = 9, RESTORE = 10, FTP_EXPORT = 11, LOCAL_FOLDER = 12, ALL_FILES = 13;
+    private static final int IMPORT = 7, ALLOW_INSTALL = 8, BACKUP = 9, RESTORE = 10, FTP_EXPORT = 11, LOCAL_FOLDER = 12, ALL_FILES = 13, SETTINGS_EXPORT = 14, SETTINGS_IMPORT = 15;
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private static volatile boolean busy;
     private static volatile Object pendingUpdate;
@@ -44,6 +44,7 @@ public final class MainActivity extends Activity {
     private Button[] tabs;
     private int selectedTab;
     private Button start, importSite, pullSite, update, openSite, check, backups, ftpSite, ftpLog;
+    private Button exportSettings, importSettings;
     private static void updateText(TextView view, String text) {
         if (!text.contentEquals(view.getText())) {
             view.setText(text);
@@ -75,6 +76,8 @@ public final class MainActivity extends Activity {
             if (resumed && !busy) showPendingUpdate();
             check.setEnabled(!busy);
             backups.setEnabled(!busy && !WebService.active);
+            exportSettings.setEnabled(settingsIdle());
+            importSettings.setEnabled(settingsIdle());
             boolean ftpActive = FtpScreen.operationActive();
             updateText(ftpSite, ftpActive ? "FTP işlemini duraklat" : "FTP’den site al");
             ftpSite.setEnabled(ftpActive || (!busy && !WebService.active));
@@ -166,6 +169,8 @@ public final class MainActivity extends Activity {
         ftpLog = add(pages[2], "FTP işlem günlüğü", view -> FtpScreen.showRecentLog(this));
         ftpLog.setEnabled(FtpScreen.hasRecentLog());
         backups = add(pages[2], "Site yedeği", view -> showBackups());
+        exportSettings = add(pages[2], "Ayarları dışa aktar", view -> chooseSettingsFile(true));
+        importSettings = add(pages[2], "Ayarları içe aktar", view -> chooseSettingsFile(false));
         info(pages[2], "Site aktarımı ve geri yükleme için sunucuyu durdurun.");
         tunnelStatus = info(pages[1], TunnelManager.status);
         publicAddress = info(pages[1], "Henüz HTTPS adresi tanımlanmadı");
@@ -568,6 +573,181 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("Kapat", null).show();
     }
 
+    private boolean settingsIdle() {
+        return !busy && !WebService.active && !TunnelManager.active && !TunnelManager.wanted
+                && !FtpScreen.operationActive();
+    }
+
+    private boolean checkSettingsIdle() {
+        if (settingsIdle()) return true;
+        Toast.makeText(this, "Önce sunucuyu ve tüneli durdurun, işlemlerin bitmesini bekleyin.", Toast.LENGTH_LONG).show();
+        return false;
+    }
+
+    private void chooseSettingsFile(boolean exporting) {
+        if (!checkSettingsIdle()) return;
+        Intent picker = new Intent(exporting ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType(exporting ? "application/octet-stream" : "*/*");
+        if (exporting) picker.putExtra(Intent.EXTRA_TITLE, "rust-web-server-settings.rwssettings");
+        try { startActivityForResult(picker, exporting ? SETTINGS_EXPORT : SETTINGS_IMPORT); }
+        catch (android.content.ActivityNotFoundException error) {
+            Toast.makeText(this, "Dosya seçici bulunamadı.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private EditText backupPassword(LinearLayout form, String hint) {
+        EditText field = new EditText(this);
+        field.setSingleLine(true);
+        field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        field.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        field.setSaveEnabled(false);
+        field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(SettingsCipher.MAX_PASSWORD + 1)});
+        field.setHint(hint);
+        form.addView(field);
+        return field;
+    }
+
+    private static char[] passwordChars(EditText field) {
+        char[] chars = new char[field.length()];
+        field.getText().getChars(0, chars.length, chars, 0);
+        return chars;
+    }
+
+    private void secureShow(AlertDialog dialog) {
+        if (dialog.getWindow() != null)
+            dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
+        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+    }
+
+    private void settingsPassword(Uri uri, boolean exporting) {
+        if (!checkSettingsIdle()) return;
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(24, 8, 24, 8);
+        info(form, exporting
+                ? "FTP parolası ve Cloudflare tokeni de dahil kayıtlı ayarlar şifrelenir. En az 12 karakterli güçlü bir parola kullanın. Bu parola kaydedilmez; kaybolursa yedek açılamaz. Site dosyaları ayrı ZIP yedeğindedir."
+                : "Şifreli yedeğin parolasını girin. Ayarlar doğrulanır ve onayınız alınmadan kaydedilmez.");
+        EditText password = backupPassword(form, "Yedek parolası");
+        EditText confirm = exporting ? backupPassword(form, "Parolayı tekrar girin") : null;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(exporting ? "Ayarları dışa aktar" : "Ayarları içe aktar")
+                .setView(form).setNegativeButton("İptal", null).setPositiveButton(exporting ? "Şifrele" : "Doğrula", null)
+                .create();
+        dialog.setOnDismissListener(d -> {
+            password.getText().clear();
+            if (confirm != null) confirm.getText().clear();
+        });
+        secureShow(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if (!checkSettingsIdle()) return;
+            char[] secret = passwordChars(password);
+            if (!SettingsCipher.validPassword(secret)) {
+                java.util.Arrays.fill(secret, '\0');
+                password.setError("12-1024 karakter kullanın; parola yalnız boşluk içeremez."); return;
+            }
+            if (confirm != null) {
+                char[] repeated = passwordChars(confirm);
+                boolean matches = java.util.Arrays.equals(secret, repeated);
+                java.util.Arrays.fill(repeated, '\0');
+                if (!matches) {
+                    java.util.Arrays.fill(secret, '\0');
+                    confirm.setError("Parolalar aynı değil."); return;
+                }
+            }
+            dialog.dismiss();
+            busy = true;
+            WebService.status = exporting ? "Ayarlar şifreleniyor…" : "Şifreli ayarlar doğrulanıyor…";
+            WORK.execute(() -> {
+                org.json.JSONObject document = null;
+                boolean success = false;
+                try {
+                    if (exporting) PortableSettings.write(this, uri, secret);
+                    else document = PortableSettings.read(this, uri, secret);
+                    success = true;
+                    WebService.status = exporting ? "Şifreli ayar yedeği kaydedildi." : "Şifreli ayarlar doğrulandı.";
+                } catch (Exception error) {
+                    // Exceptions and decrypted values may contain credentials; never display or log them.
+                    WebService.status = exporting ? "Ayar yedeği oluşturulamadı." :
+                            "Yedek doğrulanamadı. Parolayı ve dosyayı kontrol edin.";
+                } finally {
+                    java.util.Arrays.fill(secret, '\0');
+                    busy = false;
+                }
+                final org.json.JSONObject verified = document;
+                final boolean ok = success;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (!exporting && ok && checkSettingsIdle()) settingsPreview(verified);
+                    else Toast.makeText(this, WebService.status, Toast.LENGTH_LONG).show();
+                });
+            });
+        });
+    }
+
+    private void settingsPreview(org.json.JSONObject document) {
+        try {
+            org.json.JSONObject groups = document.getJSONObject("settings");
+            org.json.JSONObject ftp = groups.optJSONObject("ftp"), git = groups.getJSONObject("github"),
+                    tunnel = groups.getJSONObject("tunnel"), location = groups.getJSONObject("siteLocation");
+            String name = location.getString("name"), external = location.getString("external");
+            boolean externalAvailable = PortableSettings.externalLocationAvailable(this, external);
+            boolean internalAvailable = PortableSettings.internalLocationAvailable(this, name);
+            String summary = (ftp == null ? "FTP: kayıt yok (mevcut kayıt silinir)." :
+                    "FTP: " + ftp.getString("host") + ":" + ftp.getInt("port") + " · " +
+                    (ftp.getBoolean("tls") ? "FTPS" : "şifresiz FTP") + " · parola dahil") +
+                    "\nGitHub: " + (git.getString("repository").isEmpty() ? "kayıt yok" : git.getString("repository")) +
+                    "\nCloudflare: " + (tunnel.getString("address").isEmpty() ? "kayıt yok" : tunnel.getString("address")) +
+                    (tunnel.getString("token").isEmpty() ? "" : " · token dahil") +
+                    "\nOtomatik yeniden bağlanma: " + (tunnel.getBoolean("reconnect") ? "açık" : "kapalı") +
+                    "\n\n" + (external.isEmpty() ? "Site klasörü: " + (name.isEmpty() ? "varsayılan" : name) +
+                            (internalAvailable ? "" : " (bu uygulamada yok; mevcut klasör korunacak)") :
+                            "Yedekteki yerel klasör: " + external +
+                            (externalAvailable ? " (isteğe bağlı)" : " (erişilemiyor; mevcut klasör korunacak)")) +
+                    "\n\nMevcut kayıtlı ayarlar değiştirilecek; eski FTP/GitHub eşitleme bilgileri ve yarım kalan aktarım hazırlıkları temizlenecek. Site dosyaları değişmez. Sunucu ve tünel otomatik başlatılmaz. " +
+                    "Stable ve Advanced sürümlerinde aynı Cloudflare tünelini eşzamanlı çalıştırmayın; farklı yerel portlar (8080/8090) nedeniyle trafik yanlış sunucuya gidebilir.";
+            LinearLayout form = new LinearLayout(this);
+            form.setOrientation(LinearLayout.VERTICAL);
+            form.setPadding(24, 8, 24, 8);
+            TextView message = info(form, summary);
+            message.setTextIsSelectable(false);
+            CheckBox externalOptIn = new CheckBox(this);
+            if (externalAvailable) {
+                externalOptIn.setText("Bu yerel klasörü kullan (diğer sürümle paylaşmadığımı onaylıyorum)");
+                form.addView(externalOptIn);
+            }
+            ScrollView scroll = new ScrollView(this);
+            scroll.addView(form);
+            AlertDialog review = new AlertDialog.Builder(this).setTitle("Ayarları geri yükle?")
+                    .setView(scroll).setNegativeButton("İptal", null)
+                    .setPositiveButton("Geri yükle", (d, w) -> applySettings(document, externalOptIn.isChecked())).create();
+            secureShow(review);
+        } catch (Exception error) {
+            Toast.makeText(this, "Ayarlar doğrulanamadı.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void applySettings(org.json.JSONObject document, boolean useExternal) {
+        if (!checkSettingsIdle()) return;
+        busy = true;
+        WebService.status = "Ayarlar geri yükleniyor…";
+        WORK.execute(() -> {
+            try {
+                if (WebService.active || TunnelManager.active || TunnelManager.wanted || FtpScreen.operationActive())
+                    throw new java.io.IOException("İşlem sürüyor.");
+                PortableSettings.apply(this, document, useExternal);
+                WebService.status = "Ayarlar geri yüklendi. Sunucu kapalı.";
+            } catch (Exception error) {
+                WebService.status = "Ayarlar geri yüklenemedi.";
+            } finally { busy = false; }
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed())
+                    Toast.makeText(this, WebService.status, Toast.LENGTH_LONG).show();
+            });
+        });
+    }
+
     private void showDiagnostics() {
         TextView details = new TextView(this);
         details.setTextIsSelectable(true);
@@ -605,6 +785,11 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == SETTINGS_EXPORT || request == SETTINGS_IMPORT) {
+            if (result == RESULT_OK && data != null && data.getData() != null)
+                settingsPassword(data.getData(), request == SETTINGS_EXPORT);
+            return;
+        }
         if (request == ALL_FILES) {
             if (RuntimeFiles.externalAccess()) openLocalFolderPicker();
             else Toast.makeText(this, "Dosya erişim izni verilmedi.", Toast.LENGTH_LONG).show();
