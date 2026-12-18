@@ -31,6 +31,14 @@ internal sealed partial class ServerWindow
         useLan = new ToolStripMenuItem("Yerel ağ erişimi") { CheckOnClick = false };
         useLan.Click += delegate {
             if (!RequireStopped()) return;
+            // P2.2: her açılışta düz HTTP uyarısı; varsayılan kapalı kalır.
+            if (!useLan.Checked && MessageBox.Show(this,
+                    "Yerel ağ erişimi açılınca aynı Wi-Fi/ağdaki herkes bu siteyi açabilir.\n\n"
+                    + "Yerel ağdaki trafik şifrelenmez (HTTP). Parola veya öğrenci bilgisi gibi gizli verileri bu yolla paylaşmayın. "
+                    + "İnternetten erişim için Cloudflare tüneli (HTTPS) kullanın.\n\n"
+                    + "Sunucu başlarken Windows Güvenlik Duvarı \"web-server-advanced-windows.exe\" için izin isteyebilir. "
+                    + "Yalnızca özel (ev/okul) ağlara izin verin.\n\nYerel ağ erişimi açılsın mı?",
+                    "Yerel ağ erişimi", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
             useLan.Checked = !useLan.Checked;
             SaveSettings();
         };
@@ -69,6 +77,7 @@ internal sealed partial class ServerWindow
         tray = new NotifyIcon { Icon = Icon ?? SystemIcons.Application, Text = "Rust Web Server Advanced", ContextMenuStrip = menu };
         tray.DoubleClick += delegate { RestoreWindow(); };
         FormClosed += delegate { StopTunnel(); tray.Dispose(); };
+        // Windows açılışı (--tray): yalnızca yerel sunucu başlar; Cloudflare tüneli (internet) asla otomatik açılmaz.
         if (Environment.GetCommandLineArgs().Skip(1).Contains("--tray"))
             Shown += delegate { HideToTray(); if (Directory.Exists(site.Text)) StartServer(); };
     }

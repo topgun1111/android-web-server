@@ -9,6 +9,10 @@ $process = $null
 $duplicate = $null
 $site = $null
 $blockedDefault = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 8090)
+
+function Get-RunnerProcess([int]$ParentId) {
+    Get-CimInstance Win32_Process -Filter "ParentProcessId=$ParentId AND Name='web-server-advanced-windows.exe'"
+}
 try {
     # Force default-port fallback; separate per-edition defaults keep 8080 free for stable.
     $blockedDefault.ExclusiveAddressUse = $true
@@ -99,6 +103,24 @@ public static class DesktopSmoke {
         }
     } until ($online -or [DateTime]::UtcNow -gt $deadline)
     if (-not $online) { throw 'The desktop Start button did not serve the PHP fixture.' }
+
+    # P2.4 bekçi: çalıştırıcı beklenmedik şekilde ölürse uygulama ~5 sn sonra yeniden başlatır.
+    $runner = @(Get-RunnerProcess $process.Id)
+    if ($runner.Count -ne 1) { throw "Expected one runner child, found $($runner.Count)." }
+    Stop-Process -Id $runner[0].ProcessId -Force
+    $online = $false
+    $deadline = [DateTime]::UtcNow.AddSeconds(25)
+    do {
+        Start-Sleep -Milliseconds 300
+        $restarted = @(Get-RunnerProcess $process.Id | Where-Object { $_.ProcessId -ne $runner[0].ProcessId })
+        if ($restarted.Count -eq 0) { continue }
+        try {
+            $response = Invoke-WebRequest -Uri 'http://127.0.0.1:8091/' -TimeoutSec 1
+            $online = $response.Content -eq 'desktop-fixture'
+        } catch { }
+    } until ($online -or [DateTime]::UtcNow -gt $deadline)
+    if (-not $online) { throw 'The desktop watchdog did not restart the killed runner.' }
+    Write-Host 'Desktop watchdog restarted the killed runner.'
     [DesktopSmoke]::Click($process.MainWindowHandle, 'Sunucuyu durdur')
     $deadline = [DateTime]::UtcNow.AddSeconds(10)
     do {
@@ -111,6 +133,12 @@ public static class DesktopSmoke {
         }
     } until (-not $online -or [DateTime]::UtcNow -gt $deadline)
     if ($online) { throw 'The desktop Stop button left PHP running.' }
+    # Elle durdurulan sunucu bekçi tarafından yeniden başlatılmamalı (yeniden deneme 5 sn sonradır).
+    Start-Sleep -Seconds 8
+    if (@(Get-RunnerProcess $process.Id).Count -ne 0) { throw 'The watchdog restarted a manually stopped server.' }
+    $answered = $true
+    try { $null = Invoke-WebRequest -Uri 'http://127.0.0.1:8091/' -TimeoutSec 1 } catch { $answered = $false }
+    if ($answered) { throw 'The watchdog restarted a manually stopped server (page answers).' }
     # Durdurunca paketteki PHP işçileri (php-cgi.exe / php.exe) kalmamalı.
     $phpDirectory = [IO.Path]::GetFullPath((Join-Path $PackageDirectory 'php')) + '\'
     $deadline = [DateTime]::UtcNow.AddSeconds(10)

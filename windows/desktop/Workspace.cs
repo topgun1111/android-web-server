@@ -66,7 +66,7 @@ internal sealed partial class ServerWindow
 
     private bool RequireStopped()
     {
-        if (server == null && !changing) return true;
+        if (server == null && !changing && !restartPending) return true;
         ShowError("Önce sunucuyu durdurun.");
         return false;
     }

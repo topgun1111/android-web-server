@@ -87,7 +87,11 @@ internal sealed partial class ServerWindow : Form
         port.ValueChanged += delegate { UpdateControls(); };
         StyleButton(toggle, "Sunucuyu başlat", new Rectangle(20, 173, 170, 40), true);
         StyleButton(open, "Tarayıcıda aç", new Rectangle(204, 173, 154, 40), false);
-        toggle.Click += async delegate { if (server == null) StartServer(); else await StopServer(); };
+        toggle.Click += async delegate {
+            if (restartPending && server == null) CancelRestart();
+            else if (server == null) StartServer();
+            else await StopServer();
+        };
         open.Click += delegate {
             try { Process.Start(new ProcessStartInfo(Url) { UseShellExecute = true }); }
             catch (Exception error) { ShowError(error.Message); }
@@ -99,7 +103,7 @@ internal sealed partial class ServerWindow : Form
 
         monitor.Tick += async delegate { await CheckServer(); };
         FormClosing += CloseWindow;
-        FormClosed += delegate { SaveSettings(); };
+        FormClosed += delegate { restartPending = false; SaveSettings(); };
         AddWorkspaceMenu();
         AddHostingMenu();
         AddPortableSettingsMenu();
@@ -131,18 +135,25 @@ internal sealed partial class ServerWindow : Form
 
     private void UpdateControls()
     {
-        toggle.Text = server == null ? "Sunucuyu başlat" : "Sunucuyu durdur";
+        bool active = server != null || restartPending;
+        toggle.Text = active ? "Sunucuyu durdur" : "Sunucuyu başlat";
         toggle.Enabled = !changing;
-        browse.Enabled = site.Enabled = port.Enabled = !changing && server == null;
+        browse.Enabled = site.Enabled = port.Enabled = !changing && !active;
         open.Enabled = ready && !changing;
-        status.Text = changing ? "Sunucu durduruluyor…" : ready ? "Sunucu hazır" :
+        bool recovering = restartPending || (server != null && degraded);
+        status.Text = changing || (server != null && runnerState == "STOPPING") ? "Sunucu durduruluyor…"
+            : recovering ? "PHP yeniden başlatılıyor…" : ready ? "Sunucu hazır" :
             server == null ? "Sunucu kapalı" : "PHP başlatılıyor…";
-        status.ForeColor = ready ? Accent : Ink;
+        status.ForeColor = ready && !recovering ? Accent : Ink;
         address.Text = Url;
+        if (tray != null) tray.Text = "Rust Web Server Advanced – " + ShortState();
     }
 
-    private void StartServer()
+    // restart: bekçinin yeniden başlatması; bağlantı noktası değişmez (tünel aynı adrese bakar).
+    private void StartServer(bool restart = false)
     {
+        restartPending = false;
+        stopRequested = false;
         var folder = site.Text.Trim();
         if (!Directory.Exists(folder))
         {
@@ -151,7 +162,7 @@ internal sealed partial class ServerWindow : Form
         }
         try
         {
-            port.Value = AvailablePort((int)port.Value, port.Value == DefaultPort ? 10 : 1,
+            port.Value = AvailablePort((int)port.Value, port.Value == DefaultPort && !restart ? 10 : 1,
                 useLan.Checked ? System.Net.IPAddress.Any : System.Net.IPAddress.Loopback);
             var root = new DirectoryInfo(folder).FullName;
             var php = Path.Combine(Package, "php", "php.exe");
@@ -168,16 +179,19 @@ internal sealed partial class ServerWindow : Form
             Directory.CreateDirectory(runtimeTemp);
             start.EnvironmentVariables["TEMP"] = runtimeTemp;
             start.EnvironmentVariables["TMP"] = runtimeTemp;
-            server = Process.Start(start);
+            var started = Process.Start(start);
+            server = started;
             lastLog = null;
+            runnerState = null;
+            degraded = false;
             server.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs line) {
-                if (line.Data == null) return;
-                lastLog = line.Data;
+                if (line.Data == null || HandleStateLine(started, line.Data)) return;
+                lastLog = line.Data; // son hata satırı (çıkış kodu 1'de gösterilir)
                 var marker = line.Data.IndexOf("[AWS] ", StringComparison.Ordinal);
                 if (marker >= 0) Record(line.Data.Substring(marker + 6));
             };
             server.BeginErrorReadLine();
-            Record("PHP başlatıldı");
+            Record(restart ? "PHP yeniden başlatıldı" : "PHP başlatıldı");
             SaveSettings();
             startupDeadline = DateTime.UtcNow.AddSeconds(12);
             monitor.Start();
@@ -197,9 +211,12 @@ internal sealed partial class ServerWindow : Form
         var current = server;
         if (current.HasExited)
         {
+            // Durdur/çıkışta changing=true olduğundan buraya yalnız beklenmedik kapanışta gelinir.
             var message = lastLog;
+            var code = current.ExitCode;
+            var requested = stopRequested;
             ResetServer();
-            ShowError(message);
+            if (!requested) HandleUnexpectedExit(code, message);
             return;
         }
         if (ready)
@@ -233,6 +250,7 @@ internal sealed partial class ServerWindow : Form
     {
         if (server == null || changing) return;
         changing = true;
+        stopRequested = true;
         UpdateControls();
         StopTunnel();
         var current = server;
@@ -260,6 +278,8 @@ internal sealed partial class ServerWindow : Form
         server = null;
         lastLog = null;
         ready = false;
+        runnerState = null;
+        degraded = false;
         UpdateControls();
     }
 
