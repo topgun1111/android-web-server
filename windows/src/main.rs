@@ -439,6 +439,16 @@ fn worker_command(php_cgi: &Path, site: &Path, address: SocketAddr) -> io::Resul
         .env("PHP_FCGI_MAX_REQUESTS", "0")
         .current_dir(site);
     php_settings(&mut command, php_cgi);
+    // Windows OPcache aynı cache_id'yi kullanan süreçler arasında paylaşılan belleği yeniden
+    // bağlamaya çalışır; yeni/yeniden başlatılan php-cgi farklı adrese düşünce 0xc0000005 ile
+    // çöküyordu (CI 50384810330). Her işçiye ayrı, benzersiz bir önbellek: paylaşım yok, çökme yok.
+    static NEXT_CACHE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = NEXT_CACHE.fetch_add(1, Ordering::Relaxed);
+    command
+        .arg("-d")
+        .arg(format!("opcache.cache_id=rws{}w{id}", std::process::id()))
+        .arg("-d")
+        .arg("opcache.memory_consumption=48");
     Ok(command)
 }
 
@@ -726,7 +736,8 @@ mod tests {
             let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
                 .await
                 .ok()?;
-            let req = format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+            // HTTP/1.0: akışlı PHP yanıtı chunked kodlanmaz.
+            let req = format!("GET {path} HTTP/1.0\r\nHost: x\r\n\r\n");
             s.write_all(req.as_bytes()).await.ok()?;
             let mut data = Vec::new();
             tokio::time::timeout(Duration::from_secs(10), s.read_to_end(&mut data))

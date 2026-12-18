@@ -794,7 +794,8 @@ mod tests {
         let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .ok()?;
-        let req = format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+        // HTTP/1.0: akışlı PHP yanıtı chunked kodlanmaz; gövde doğrudan okunur.
+        let req = format!("GET {path} HTTP/1.0\r\nHost: x\r\n\r\n");
         s.write_all(req.as_bytes()).await.ok()?;
         let mut data = Vec::new();
         tokio::time::timeout(Duration::from_secs(10), s.read_to_end(&mut data))
