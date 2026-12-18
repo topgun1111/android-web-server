@@ -124,3 +124,4 @@ Push this implementation checkpoint and audit without release marker to Advanced
 | 16 | 4.55 / 16.28 | 5.22 / 20.72 / 21.14 | 647.19 | 2,355,744 |
 
 - Observed from live CI logs before the job finished. Windows LAN, legacy mode, desktop and shutdown assertions must still be confirmed from final job conclusion. Latest run 50382165879 adds fixed-baseline measurement. Do not claim the CSS savings translate directly to page-load gains.
+- Update: Windows job 155436009029 subsequently completed SUCCESS, including packaged default/LAN/legacy/desktop checks. Actual fixed-baseline comparison and final publication packaging still pending on the third run; Android emulator remains the other blocker.
