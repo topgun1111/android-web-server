@@ -102,13 +102,29 @@ final class RuntimeFiles {
         return target;
     }
 
+    /** Rust motorunun PRoot içinde çalıştırdığı PHP-FPM (eski kurulumlarda yok). */
+    static final String FPM = "usr/sbin/php-fpm84";
+
     static void prepare(Context context) throws Exception {
         File root = runtime(context);
+        File previous = new File(context.getFilesDir(), "runtime-previous");
+        // Güncelleme yer değiştirme anında kesildiyse eski çalışma zamanını (oturumlarıyla) geri al.
+        if (!new File(root, ".ready").isFile() && new File(previous, ".ready").isFile()) {
+            delete(root);
+            if (!previous.renameTo(root)) throw new IOException("Cannot restore PHP runtime");
+        }
         if (new File(root, ".ready").isFile()) {
+            if (!new File(root, FPM).isFile()) upgrade(context, root, previous);
             refreshRouter(context, root);
             return;
         }
         File stage = new File(context.getFilesDir(), "runtime-stage").getCanonicalFile();
+        extract(context, stage);
+        delete(root);
+        if (!stage.renameTo(root)) throw new IOException("Cannot activate PHP runtime");
+    }
+
+    private static void extract(Context context, File stage) throws Exception {
         delete(stage);
         if (!stage.mkdirs()) throw new IOException("Cannot stage PHP runtime");
         String abi = Build.SUPPORTED_64_BIT_ABIS[0];
@@ -136,8 +152,62 @@ final class RuntimeFiles {
         new File(stage, "tmp/sessions").mkdirs();
         refreshRouter(context, stage);
         new File(stage, ".ready").createNewFile();
-        delete(root);
-        if (!stage.renameTo(root)) throw new IOException("Cannot activate PHP runtime");
+    }
+
+    /**
+     * Eski çalışma zamanında PHP-FPM yoksa yenisini kurar; PHP oturumları (/tmp/sessions)
+     * ve tünel istemcisi korunur. APK kurulumu başına bir kez denenir; başarısızsa eski
+     * çalışma zamanı aynen kalır ve sunucu eski PHP moduna düşer.
+     */
+    private static void upgrade(Context context, File root, File previous) {
+        File stage;
+        try {
+            stage = new File(context.getFilesDir(), "runtime-stage").getCanonicalFile();
+        } catch (IOException e) {
+            return;
+        }
+        android.content.SharedPreferences prefs = context.getSharedPreferences("server", Context.MODE_PRIVATE);
+        long installed;
+        try {
+            installed = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return;
+        }
+        if (prefs.getLong("runtimeUpgradeTried", 0) == installed) return;
+        prefs.edit().putLong("runtimeUpgradeTried", installed).commit();
+        Diagnostics.add("PHP çalışma zamanı güncelleniyor (PHP-FPM ekleniyor)");
+        WebService.status = "PHP çalışma zamanı güncelleniyor…";
+        File oldSessions = new File(root, "tmp/sessions");
+        File newSessions = new File(stage, "tmp/sessions");
+        boolean sessionsMoved = false;
+        try {
+            extract(context, stage);
+            if (!new File(stage, FPM).isFile()) throw new IOException("Paket PHP-FPM içermiyor");
+            File tunnel = new File(root, "cloudflared");
+            if (tunnel.isFile()) java.nio.file.Files.copy(tunnel.toPath(), new File(stage, "cloudflared").toPath(),
+                    java.nio.file.StandardCopyOption.COPY_ATTRIBUTES);
+            if (oldSessions.isDirectory()) {
+                delete(newSessions);
+                if (!oldSessions.renameTo(newSessions)) throw new IOException("Oturumlar taşınamadı");
+                sessionsMoved = true;
+            }
+            delete(previous);
+            if (!root.renameTo(previous)) throw new IOException("Eski çalışma zamanı ayrılamadı");
+            if (!stage.renameTo(root)) {
+                previous.renameTo(root);
+                throw new IOException("Yeni çalışma zamanı etkinleştirilemedi");
+            }
+            sessionsMoved = false;
+            try { delete(previous); } catch (IOException ignored) {}
+            Diagnostics.add("PHP çalışma zamanı güncellendi; oturumlar korundu");
+        } catch (Exception error) {
+            if (sessionsMoved && !oldSessions.exists()) newSessions.renameTo(oldSessions);
+            // Oturumlar hâlâ stage içindeyse silme; sonraki başlatma eskiyi geri yükler.
+            if (!newSessions.exists() || !sessionsMoved) {
+                try { delete(stage); } catch (IOException ignored) {}
+            }
+            Diagnostics.add("Çalışma zamanı güncellenemedi: " + error.getClass().getSimpleName());
+        }
     }
 
     private static void refreshRouter(Context context, File root) throws IOException {

@@ -34,6 +34,7 @@ if (isset($_GET['logout'])) {
 }
 echo empty($_SESSION['signed_in']) ? 'Sign in' : 'Signed in';
 """
+STATIC_CSS = "body{color:#123}\n"
 
 
 def adb(*args):
@@ -49,10 +50,10 @@ digest = subprocess.check_output(
 
 
 def prepare_site(package, homepage):
-    adb("shell", "run-as", package, "mkdir", "-p", "files/site/data/sessions")
+    adb("shell", "run-as", package, "mkdir", "-p", "files/site/data/sessions", "files/site/assets")
     for path, contents in (
         ("index.php", homepage), ("data/private.txt", "fixture"),
-        ("portal.php", FIXTURE), ("data/password.hash", digest),
+        ("portal.php", FIXTURE), ("data/password.hash", digest), ("assets/site.css", STATIC_CSS),
     ):
         subprocess.run(["adb", "shell", "-T", f"run-as {package} tee files/site/{path} >/dev/null"],
                        input=contents, text=True, check=True)
@@ -180,7 +181,8 @@ assert any(n.get("text", "").casefold() == "yerel depolama" for n in screen().it
 tap("Varsayılan site klasörü")
 tap("Sunucu")
 start_site()
-# A preserved runtime can contain the router from an earlier APK.
+# A preserved runtime can contain the router from an earlier APK. The Rust engine
+# no longer uses router.php, so the stale copy must not affect routing.
 stop_site()
 subprocess.run(["adb", "shell", "-T",
                 f"run-as {PACKAGE} tee files/runtime-1/router.php >/dev/null"],
@@ -196,7 +198,27 @@ while time.monotonic() < deadline:
     except OSError:
         time.sleep(1)
 else:
-    raise AssertionError("Existing runtime did not pick up the new router")
+    raise AssertionError("Server did not become ready with a stale router.php in the runtime")
+
+# Static files are served by the Rust engine directly (nosniff is set only there, not by router.php).
+with urllib.request.urlopen("http://127.0.0.1:8090/assets/site.css", timeout=3) as response:
+    assert response.status == 200
+    assert response.headers["Content-Type"] == "text/css"
+    assert response.headers["X-Android-Web-Server"] == "1"
+    assert response.headers["X-Content-Type-Options"] == "nosniff", "Static file was not served by the Rust engine"
+    assert response.read().decode() == STATIC_CSS
+head = urllib.request.Request("http://127.0.0.1:8090/assets/site.css", method="HEAD")
+with urllib.request.urlopen(head, timeout=3) as response:
+    assert response.status == 200 and response.read() == b""
+    assert response.headers["Content-Length"] == str(len(STATIC_CSS.encode()))
+for blocked in ("/data/password.hash", "/data/sessions/", "/.hidden", "/assets/site.css/"):
+    try:
+        urllib.request.urlopen("http://127.0.0.1:8090" + blocked, timeout=3)
+    except urllib.error.HTTPError as error:
+        assert error.code == 404, f"{blocked} returned {error.code}"
+        assert error.headers["X-Android-Web-Server"] == "1"
+    else:
+        raise AssertionError(f"Blocked path was served: {blocked}")
 
 try:
     urllib.request.urlopen("http://127.0.0.1:8090/data/private.txt", timeout=3)
@@ -229,6 +251,8 @@ for _ in range(8):
 else:
     raise AssertionError("In-app connection probe did not finish")
 assert "Bağlantı testi TCP 127.0.0.1:8090" in report
+assert "Rust HTTP motoru + PHP-FPM başlatılıyor" in report, "Rust engine mode was not used"
+assert "eski PHP sunucusu kullanılıyor" not in report, "Server fell back to legacy php -S"
 assert "Bağlantı testi PHP HTTP 200" in report and "uygulama sunucusu" in report
 assert "Bağlantı testi Site /portal.php HTTP 200" in report
 assert "POST portal HTTP 302" in report and "POST portal HTTP 401" in report, "Missing portal diagnostics"

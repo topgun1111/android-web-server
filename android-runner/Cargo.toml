@@ -5,3 +5,5 @@ edition = "2021"
 
 [dependencies]
 web-server-engine = { path = "../engine" }
+# Engine ile aynı sabit sürüm (Cargo.lock'ta zaten var).
+tokio = { version = "=1.54.2", features = ["rt", "net", "signal", "time", "macros", "sync"] }

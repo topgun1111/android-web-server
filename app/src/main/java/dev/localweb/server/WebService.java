@@ -15,8 +15,12 @@ public final class WebService extends Service {
     static volatile boolean active;
     static volatile String status = "Sunucu kapalı";
     private static final java.util.concurrent.ExecutorService WORK = java.util.concurrent.Executors.newSingleThreadExecutor();
+    /** PRoot içindeki motor klasörü (fpm.conf, soket, günlük). */
+    private static final String ENGINE_DIR = "tmp/aws-engine";
+    private static final int FPM_WORKERS = 4;
     private Process process;
     private int serverGroup;
+    private boolean engine;
     private volatile boolean cancelled;
 
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -46,18 +50,43 @@ public final class WebService extends Service {
             port = choosePort();
             Diagnostics.add("Yerel port seçildi: " + port);
             String libs = getApplicationInfo().nativeLibraryDir;
-            List<String> command = new ArrayList<>(Arrays.asList(libs + "/libproot.so", "-0", "--kill-on-exit",
-                    "-r", RuntimeFiles.runtime(this).getPath(), "-w", "/site",
-                    "-b", "/dev", "-b", "/proc", "-b", site.getPath()+":/site",
-                    "/usr/bin/php84", "-d", "display_errors=0",
-                    "-d", "session.save_path=/tmp/sessions", "-S", "127.0.0.1:" + port, "-t", "/site", "/router.php"));
+            File runtime = RuntimeFiles.runtime(this);
+            List<String> proot = Arrays.asList(libs + "/libproot.so", "-0", "--kill-on-exit",
+                    "-r", runtime.getPath(), "-w", "/site",
+                    "-b", "/dev", "-b", "/proc", "-b", site.getPath()+":/site");
+            File engineDir = new File(runtime, ENGINE_DIR);
+            File socket = new File(engineDir, "fpm.sock");
+            engine = !getSharedPreferences("server", MODE_PRIVATE).getBoolean("legacyPhpServer", false);
+            if (engine && !new File(runtime, RuntimeFiles.FPM).isFile()) {
+                engine = false;
+                Diagnostics.add("PHP-FPM bulunamadı; eski PHP sunucusu kullanılıyor");
+            } else if (engine && socket.getPath().getBytes(java.nio.charset.StandardCharsets.UTF_8).length >= 108) {
+                engine = false;
+                Diagnostics.add("Soket yolu çok uzun; eski PHP sunucusu kullanılıyor");
+            }
+            List<String> command = new ArrayList<>();
+            if (engine) {
+                // Rust dinler ve statik dosyaları verir; PHP sayfaları PRoot içindeki php-fpm84'e gider.
+                writeFpmConfig(engineDir);
+                command.addAll(Arrays.asList(libs + "/libwebserver_runner.so", "--engine",
+                        "--listen", "127.0.0.1:" + port, "--site", site.getPath(), "--php-root", "/site",
+                        "--fpm-socket", socket.getPath(), "--fpm-log", new File(engineDir, "fpm-error.log").getPath(),
+                        "--workers", String.valueOf(FPM_WORKERS), "--exit-on-stdin-eof", "--"));
+                command.addAll(proot);
+                command.addAll(Arrays.asList("/usr/sbin/php-fpm84", "-F", "-R", "-y", "/" + ENGINE_DIR + "/fpm.conf"));
+                Diagnostics.add("Rust HTTP motoru + PHP-FPM başlatılıyor");
+            } else {
+                command.addAll(proot);
+                command.addAll(Arrays.asList("/usr/bin/php84", "-d", "display_errors=0",
+                        "-d", "session.save_path=/tmp/sessions", "-S", "127.0.0.1:" + port, "-t", "/site", "/router.php"));
+                command.add(0, libs + "/libwebserver_runner.so");
+            }
             // Start a new session so all forked PHP workers belong to a private group.
             // The shell reports its real PID before exec; it becomes the group leader.
-            command.add(0, libs + "/libwebserver_runner.so");
             command.addAll(0, Arrays.asList("/system/bin/toybox", "setsid", "/system/bin/sh", "-c",
                     "printf 'AWS_GROUP=%s\\n' \"$$\"; exec \"$@\"", "aws-server"));
             ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
-            builder.environment().put("PHP_CLI_SERVER_WORKERS", "4");
+            if (!engine) builder.environment().put("PHP_CLI_SERVER_WORKERS", "4");
             builder.environment().put("PROOT_LOADER", libs + "/libproot-loader.so");
             builder.environment().put("PROOT_TMP_DIR", getCacheDir().getPath());
             builder.environment().put("PROOT_NO_SECCOMP", "1");
@@ -81,7 +110,8 @@ public final class WebService extends Service {
                         android.util.Log.i("LocalWebServer", "Rust PHP runner started");
                         continue;
                     }
-                    if (!ready && line.contains("Development Server") && line.contains("started")) {
+                    if (!ready && (engine ? line.equals("AWS_RUST_HTTP=ready")
+                            : line.contains("Development Server") && line.contains("started"))) {
                         ready = true;
                         status = "Sunucu hazır: http://127.0.0.1:" + port;
                         Diagnostics.add("PHP dinlemeye başladı");
@@ -124,6 +154,46 @@ public final class WebService extends Service {
             active = false;
             if (!cancelled) stopSelf(id);
         }
+    }
+
+    /** Her başlatmada yeniden yazılır; eski soket ve günlük silinir. */
+    private static void writeFpmConfig(File dir) throws IOException {
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("PHP-FPM klasörü oluşturulamadı");
+        try {
+            android.system.Os.chmod(dir.getPath(), 0700);
+        } catch (android.system.ErrnoException error) {
+            throw new IOException("PHP-FPM klasör izni ayarlanamadı");
+        }
+        new File(dir, "fpm.sock").delete();
+        new File(dir, "fpm-error.log").delete();
+        String guest = "/" + ENGINE_DIR;
+        String config = "[global]\n"
+                + "daemonize = no\n"
+                // PRoot içinde /proc/self/fd/2 yeniden açılamıyor; günlük dosyaya yazılır.
+                + "error_log = " + guest + "/fpm-error.log\n"
+                + "[www]\n"
+                // -0 ile sahte root; gerçek Android root değil.
+                + "user = root\n"
+                + "group = root\n"
+                + "listen = " + guest + "/fpm.sock\n"
+                + "listen.mode = 0600\n"
+                + "pm = static\n"
+                + "pm.max_children = " + FPM_WORKERS + "\n"
+                + "pm.max_requests = 500\n"
+                + "request_terminate_timeout = 120s\n"
+                + "catch_workers_output = yes\n"
+                + "clear_env = yes\n"
+                + "security.limit_extensions = .php\n"
+                + "php_admin_flag[display_errors] = off\n"
+                + "php_value[session.save_path] = /tmp/sessions\n"
+                // Eski php -S (CLI) gibi süre sınırı yok; üst sınır request_terminate_timeout.
+                + "php_value[max_execution_time] = 0\n";
+        File pending = new File(dir, "fpm.conf.pending");
+        try (OutputStream out = new FileOutputStream(pending)) {
+            out.write(config.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        java.nio.file.Files.move(pending.toPath(), new File(dir, "fpm.conf").toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
     }
 
     private static int choosePort() throws IOException {
