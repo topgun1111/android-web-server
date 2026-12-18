@@ -13,17 +13,18 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncRead, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpListener;
 use tokio::sync::{watch, Semaphore};
 use tokio::task::JoinSet;
@@ -31,8 +32,44 @@ use tokio::task::JoinSet;
 #[cfg(test)]
 mod tests;
 
-/// İstemci başlıkları bu sürede gelmezse bağlantı kapanır (boşta keep-alive dahil).
+/// İstemci başlıkları bu sürede gelmezse bağlantı kapanır (boşta keep-alive dahil:
+/// hyper bu sayacı bir sonraki isteği beklerken de çalıştırır).
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// İstemci yanıtı okumazsa (yazma bu kadar süre hiç ilerlemezse) bağlantı kapanır.
+const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// İstek hedefi (yol + sorgu) üst sınırı; aşınca 414.
+const MAX_REQUEST_TARGET: usize = 8 * 1024;
+/// Loopback olmayan tek bir IP'den aynı anda en çok bağlantı (fazlası hemen kapatılır).
+/// Loopback hariç: Cloudflare tüneli tüm ziyaretçileri 127.0.0.1'den getirir.
+const MAX_CONNECTIONS_PER_IP: usize = 64;
+// Başlık sayısı: hyper varsayılanı 100; aşınca 431 (max_headers çağrısı yığın yerine heap kullanır).
+/// Güvenilmeyen ortamda PHP'ye geçirilmeyen, taklit edilebilir vekil başlıkları.
+const FORWARDED_HEADERS: [&str; 6] = [
+    "forwarded",
+    "x-forwarded-for",
+    "x-forwarded-proto",
+    "x-forwarded-host",
+    "x-real-ip",
+    "cf-connecting-ip",
+];
+
+/// Testlerde kısaltılabilen zamanlayıcı/sınır ayarları (sözleşmenin parçası değil).
+#[derive(Clone, Debug)]
+pub(crate) struct Tuning {
+    pub header_read_timeout: Duration,
+    pub write_stall_timeout: Duration,
+    pub max_connections_per_ip: usize,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            header_read_timeout: HEADER_READ_TIMEOUT,
+            write_stall_timeout: WRITE_STALL_TIMEOUT,
+            max_connections_per_ip: MAX_CONNECTIONS_PER_IP,
+        }
+    }
+}
 /// Kapanışta süren isteklerin bitmesi için beklenen en uzun süre.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// Statik dosya akışında parça boyutu.
@@ -56,7 +93,22 @@ pub async fn serve_listener(
     php: Arc<dyn PhpBackend>,
     shutdown: impl Future<Output = ()> + Send,
 ) -> io::Result<()> {
-    let state = Arc::new(State { config, php });
+    serve_tuned(listener, config, php, shutdown, Tuning::default()).await
+}
+
+pub(crate) async fn serve_tuned(
+    listener: TcpListener,
+    config: ServerConfig,
+    php: Arc<dyn PhpBackend>,
+    shutdown: impl Future<Output = ()> + Send,
+    tuning: Tuning,
+) -> io::Result<()> {
+    let state = Arc::new(State {
+        config,
+        php,
+        tuning,
+        per_ip: Mutex::new(HashMap::new()),
+    });
     let permits = Arc::new(Semaphore::new(state.config.limits.max_connections.max(1)));
     let (drain_tx, drain_rx) = watch::channel(false);
     let mut connections = JoinSet::new();
@@ -81,10 +133,15 @@ pub async fn serve_listener(
             },
         };
         while connections.try_join_next().is_some() {}
+        // Tek IP'nin tüm bağlantıları tüketmesini engelle (izin ve soket burada bırakılır).
+        let Some(ip_slot) = IpSlot::take(&state, remote.ip()) else {
+            continue;
+        };
         let state = state.clone();
         let drain = drain_rx.clone();
         connections.spawn(async move {
             let _permit = permit;
+            let _ip_slot = ip_slot;
             serve_connection(state, stream, remote, drain).await;
         });
     }
@@ -106,6 +163,45 @@ pub async fn serve_listener(
 struct State {
     config: ServerConfig,
     php: Arc<dyn PhpBackend>,
+    tuning: Tuning,
+    per_ip: Mutex<HashMap<IpAddr, usize>>,
+}
+
+/// IP başına açık bağlantı sayacı; düşünce azaltır.
+struct IpSlot {
+    state: Arc<State>,
+    ip: IpAddr,
+}
+
+impl IpSlot {
+    fn take(state: &Arc<State>, ip: IpAddr) -> Option<Option<Self>> {
+        if ip.is_loopback() {
+            return Some(None);
+        }
+        let mut map = state.per_ip.lock().ok()?;
+        let count = map.entry(ip).or_insert(0);
+        if *count >= state.tuning.max_connections_per_ip.max(1) {
+            return None;
+        }
+        *count += 1;
+        Some(Some(Self {
+            state: state.clone(),
+            ip,
+        }))
+    }
+}
+
+impl Drop for IpSlot {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.state.per_ip.lock() {
+            if let Some(count) = map.get_mut(&self.ip) {
+                *count -= 1;
+                if *count == 0 {
+                    map.remove(&self.ip);
+                }
+            }
+        }
+    }
 }
 
 async fn serve_connection(
@@ -118,17 +214,23 @@ async fn serve_connection(
     let Ok(local) = stream.local_addr() else {
         return;
     };
-    let max_buf = state.config.limits.max_header_bytes.max(8192);
+    let max_head = state.config.limits.max_header_bytes.max(8192);
+    let tuning = state.tuning.clone();
     let service = service_fn(move |request| {
         let state = state.clone();
         async move { Ok::<_, Infallible>(handle(&state, request, remote, local).await) }
     });
     let connection = http1::Builder::new()
         .timer(TokioTimer::new())
-        .header_read_timeout(HEADER_READ_TIMEOUT)
+        .header_read_timeout(tuning.header_read_timeout)
         .keep_alive(true)
-        .max_buf_size(max_buf)
-        .serve_connection(TokioIo::new(stream), service);
+        .max_buf_size(max_head)
+        // Başlık bölümü sınırı aşılırsa hyper 431 yanıtı verip bağlantıyı kapatır.
+        .max_header_size(max_head)
+        .serve_connection(
+            TokioIo::new(StallGuard::new(stream, tuning.write_stall_timeout)),
+            service,
+        );
     tokio::pin!(connection);
     let draining = async move {
         let _ = drain.wait_for(|draining| *draining).await;
@@ -150,6 +252,17 @@ async fn handle(
 ) -> Response<ResBody> {
     let started = Instant::now();
     let config = &state.config;
+    // TRACE yansıtma saldırıları, CONNECT vekil tüneli: hiçbir zaman desteklenmez.
+    if matches!(*request.method(), Method::TRACE | Method::CONNECT) {
+        return finish(text(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed"));
+    }
+    let target_len = request
+        .uri()
+        .path_and_query()
+        .map_or(0, |pq| pq.as_str().len());
+    if target_len > MAX_REQUEST_TARGET {
+        return finish(text(StatusCode::URI_TOO_LONG, "URI too long"));
+    }
     let path = request.uri().path().to_owned();
     let mut route = routes::resolve(&path, &config.document_root, config.windows_paths);
     if route == Route::Check {
@@ -202,12 +315,44 @@ async fn handle(
     finish(response)
 }
 
-/// Her yanıtta uygulamaların aradığı başlık.
+/// Her yanıtta uygulamaların aradığı başlık + PHP koymadıysa güvenli varsayılanlar.
+/// HSTS/CSP bilinçli olarak eklenmez (mevcut siteyi bozabilir).
 fn finish(mut response: Response<ResBody>) -> Response<ResBody> {
+    let headers = response.headers_mut();
+    headers.insert("x-android-web-server", HeaderValue::from_static("1"));
+    for (name, value) in [
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "same-origin"),
+        (header::X_FRAME_OPTIONS, "SAMEORIGIN"),
+    ] {
+        if !headers.contains_key(&name) {
+            headers.insert(name, HeaderValue::from_static(value));
+        }
+    }
     response
-        .headers_mut()
-        .insert("x-android-web-server", HeaderValue::from_static("1"));
-    response
+}
+
+/// PHP'ye gidecek başlıklar ve REMOTE_ADDR. Vekil başlıkları yalnızca güvenilen modda ve
+/// TCP eşi loopback (Cloudflare tüneli) iken korunur; aksi halde silinir.
+fn php_headers(
+    headers: &hyper::HeaderMap,
+    remote: SocketAddr,
+    trusted_proxy: bool,
+) -> (Vec<(String, Vec<u8>)>, SocketAddr) {
+    let trusted = trusted_proxy && remote.ip().is_loopback();
+    // HeaderMap adları zaten küçük harflidir; aynı adın tekrarları sırasıyla korunur.
+    let list = headers
+        .iter()
+        .filter(|(name, _)| trusted || !FORWARDED_HEADERS.contains(&name.as_str()))
+        .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
+        .collect();
+    let client = trusted
+        .then(|| headers.get("cf-connecting-ip"))
+        .flatten()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<IpAddr>().ok())
+        .map_or(remote, |ip| SocketAddr::new(ip, remote.port()));
+    (list, client)
 }
 
 fn text(status: StatusCode, body: &'static str) -> Response<ResBody> {
@@ -305,6 +450,7 @@ async fn php_response(
         .path_and_query()
         .map(|pq| pq.as_str().to_owned())
         .unwrap_or_else(|| "/".to_owned());
+    let (headers, remote) = php_headers(&parts.headers, remote, state.config.trusted_proxy_headers);
     let php_request = PhpRequest {
         method: parts.method.as_str().to_owned(),
         request_uri,
@@ -312,12 +458,7 @@ async fn php_response(
         script_name,
         script_filename,
         document_root: php_root.clone(),
-        // HeaderMap adları zaten küçük harflidir; aynı adın tekrarları sırasıyla korunur.
-        headers: parts
-            .headers
-            .iter()
-            .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
-            .collect(),
+        headers,
         remote,
         local,
         body,
@@ -421,6 +562,92 @@ fn http_date(time: SystemTime) -> Option<String> {
         rem / 60 % 60,
         rem % 60
     ))
+}
+
+/// Yazma `limit` boyunca hiç ilerlemezse (istemci okumuyor) G/Ç hatası verir; hyper bağlantıyı kapatır.
+/// Okuma tarafı hyper'ın başlık zaman aşımı ve PHP süresiyle sınırlıdır.
+struct StallGuard<S> {
+    inner: S,
+    limit: Duration,
+    stalled: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<S> StallGuard<S> {
+    fn new(inner: S, limit: Duration) -> Self {
+        Self {
+            inner,
+            limit,
+            stalled: None,
+        }
+    }
+
+    /// Yazma Pending ise sayacı başlat/yokla; ilerleme olunca sıfırla.
+    fn check<T>(&mut self, cx: &mut Context<'_>, poll: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
+        if poll.is_ready() {
+            self.stalled = None;
+            return poll;
+        }
+        let limit = self.limit;
+        let sleep = self
+            .stalled
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(limit)));
+        if sleep.as_mut().poll(cx).is_ready() {
+            self.stalled = None;
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "client stopped reading",
+            )));
+        }
+        Poll::Pending
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for StallGuard<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for StallGuard<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        let poll = Pin::new(&mut this.inner).poll_write(cx, buf);
+        this.check(cx, poll)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        let poll = Pin::new(&mut this.inner).poll_write_vectored(cx, bufs);
+        this.check(cx, poll)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let poll = Pin::new(&mut this.inner).poll_flush(cx);
+        this.check(cx, poll)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let poll = Pin::new(&mut this.inner).poll_shutdown(cx);
+        this.check(cx, poll)
+    }
 }
 
 /// Response body: buffered bytes or a streamed file.

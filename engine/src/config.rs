@@ -48,4 +48,9 @@ pub struct ServerConfig {
     /// Windows path rules from router.php (":", "~", trailing dot/space are blocked).
     pub windows_paths: bool,
     pub limits: Limits,
+    /// P2.2: Forwarded başlıklarına (CF-Connecting-IP, X-Forwarded-For...) güven. Varsayılan false:
+    /// bu başlıklar PHP'ye geçmeden silinir (taklit edilebilir). true yalnızca Cloudflare tüneli
+    /// arkasındaki loopback dinleyici içindir; o zaman da yalnızca TCP eşi loopback ise başlıklar
+    /// korunur ve PHP'nin REMOTE_ADDR'ı CF-Connecting-IP'den alınır.
+    pub trusted_proxy_headers: bool,
 }

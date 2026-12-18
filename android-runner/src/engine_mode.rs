@@ -199,6 +199,7 @@ async fn serve(options: Options) -> io::Result<ExitCode> {
         php_document_root: options.php_root.clone(),
         windows_paths: false,
         limits,
+        trusted_proxy_headers: false,
     };
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     let mut server = tokio::spawn(http::serve_listener(

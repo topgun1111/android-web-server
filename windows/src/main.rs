@@ -166,6 +166,7 @@ fn run_engine(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
             php_document_root: php_root,
             windows_paths: true,
             limits,
+            trusted_proxy_headers: false,
         };
         let (shutdown, shutdown_signal) = tokio::sync::oneshot::channel::<()>();
         let mut server = tokio::spawn(serve_listener(listener, config, backend, async {

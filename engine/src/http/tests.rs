@@ -46,6 +46,13 @@ impl PhpBackend for FakePhp {
                     Ok(ok(vec![("Content-Type", "text/plain")], "slow".into()))
                 }
                 _ => {
+                    if r.script_name == "/echo.php" {
+                        let mut out = format!("remote={}\n", r.remote.ip());
+                        for (n, v) in &r.headers {
+                            out.push_str(&format!("{n}: {}\n", String::from_utf8_lossy(v)));
+                        }
+                        return Ok(ok(vec![("X-Frame-Options", "DENY")], out));
+                    }
                     let headers: Vec<String> = r.headers.iter().map(|(n, _)| n.clone()).collect();
                     Ok(ok(
                         vec![("Content-Type", "text/plain")],
@@ -76,6 +83,15 @@ struct Server {
 
 impl Server {
     async fn start(name: &str, tune: impl FnOnce(&mut Limits)) -> Self {
+        Self::start_full(name, tune, false, Tuning::default()).await
+    }
+
+    async fn start_full(
+        name: &str,
+        tune: impl FnOnce(&mut Limits),
+        trusted_proxy_headers: bool,
+        tuning: Tuning,
+    ) -> Self {
         let dir = std::env::temp_dir().join(format!("http-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let site = dir.join("site");
@@ -91,6 +107,7 @@ impl Server {
             "timeout.php",
             "hang.php",
             "slow.php",
+            "echo.php",
             "data/x.json",
         ] {
             fs::write(site.join(f), b"<?php").unwrap();
@@ -114,11 +131,18 @@ impl Server {
             php_document_root: "/site/".into(),
             windows_paths: false,
             limits,
+            trusted_proxy_headers,
         };
         let (tx, rx) = oneshot::channel();
-        let task = tokio::spawn(serve_listener(listener, config, Arc::new(FakePhp), async {
-            let _ = rx.await;
-        }));
+        let task = tokio::spawn(serve_tuned(
+            listener,
+            config,
+            Arc::new(FakePhp),
+            async {
+                let _ = rx.await;
+            },
+            tuning,
+        ));
         Self {
             addr,
             stop: Some(tx),
@@ -489,4 +513,271 @@ fn request_ids_are_8_hex() {
     assert_eq!(a.len(), 8);
     assert!(a.bytes().all(|b| b.is_ascii_hexdigit()));
     assert_ne!(a, request_id());
+}
+
+// ---- P2.2 sertleştirme ----
+
+#[tokio::test]
+async fn security_headers_on_every_response_unless_php_set_them() {
+    let mut s = Server::start("sechdr", |_| {}).await;
+    for target in [
+        "/style.css",
+        "/missing.css",
+        "/save.php",
+        "/_android_server_check",
+    ] {
+        let r = req(s.addr, "GET", target).await;
+        assert_eq!(
+            r.header("x-content-type-options"),
+            Some("nosniff"),
+            "{target}"
+        );
+        assert_eq!(r.header("referrer-policy"), Some("same-origin"), "{target}");
+        assert_eq!(r.header("x-frame-options"), Some("SAMEORIGIN"), "{target}");
+        assert_eq!(r.all("x-content-type-options").len(), 1, "{target}");
+        assert_eq!(r.header("strict-transport-security"), None);
+        assert_eq!(r.header("content-security-policy"), None);
+    }
+    // PHP kendi değerini koyduysa ezilmez.
+    let r = req(s.addr, "GET", "/echo.php").await;
+    assert_eq!(r.all("x-frame-options"), vec!["DENY"]);
+    s.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn trace_and_connect_are_405_other_methods_reach_php() {
+    let mut s = Server::start("methods", |_| {}).await;
+    assert_eq!(req(s.addr, "TRACE", "/save.php").await.status, 405);
+    assert_eq!(req(s.addr, "TRACE", "/style.css").await.status, 405);
+    let r = raw(
+        s.addr,
+        b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(r.status, 405);
+    for m in ["PUT", "PATCH", "OPTIONS", "PROPFIND"] {
+        let t = req(s.addr, m, "/save.php").await.text();
+        assert!(t.contains(&format!("method={m}\n")), "{t}");
+    }
+    s.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn long_uri_is_414_and_headers_are_431() {
+    let mut s = Server::start("limits", |l| l.max_header_bytes = 16 * 1024).await;
+    let ok = format!("/save.php?{}", "a".repeat(8000));
+    assert_eq!(req(s.addr, "GET", &ok).await.status, 200);
+    let long = format!("/save.php?{}", "a".repeat(8200));
+    let r = req(s.addr, "GET", &long).await;
+    assert_eq!(r.status, 414);
+    assert_eq!(r.header("x-android-web-server"), Some("1"));
+
+    // Toplam başlık boyutu sınırı.
+    let big = format!(
+        "GET /style.css HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX-Big: {}\r\n\r\n",
+        "b".repeat(20 * 1024)
+    );
+    assert_eq!(raw(s.addr, big.as_bytes()).await.status, 431);
+
+    // 100'den fazla başlık.
+    let mut many = String::from("GET /style.css HTTP/1.1\r\nHost: x\r\nConnection: close\r\n");
+    for i in 0..120 {
+        many.push_str(&format!("X-H{i}: 1\r\n"));
+    }
+    many.push_str("\r\n");
+    assert_eq!(raw(s.addr, many.as_bytes()).await.status, 431);
+    // Sınırın altı çalışır.
+    let mut fine = String::from("GET /style.css HTTP/1.1\r\nHost: x\r\nConnection: close\r\n");
+    for i in 0..90 {
+        fine.push_str(&format!("X-H{i}: 1\r\n"));
+    }
+    fine.push_str("\r\n");
+    assert_eq!(raw(s.addr, fine.as_bytes()).await.status, 200);
+    s.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn nul_and_encoded_nul_paths_rejected() {
+    let mut s = Server::start("nul", |_| {}).await;
+    for p in [
+        "/save.php%00",
+        "/save.php%00.css",
+        "/%00/save.php",
+        "/style.css%00",
+    ] {
+        assert_eq!(req(s.addr, "GET", p).await.status, 404, "{p}");
+    }
+    // Ham NUL baytı: ayrıştırıcı reddeder (400), asla 200 değil.
+    let r = raw(
+        s.addr,
+        b"GET /save.php\0 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(r.status, 400);
+    s.shutdown().await.unwrap();
+}
+
+const SPOOF: &[u8] = b"GET /echo.php HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX-Forwarded-For: 6.6.6.6\r\nX-Forwarded-Proto: https\r\nX-Forwarded-Host: evil\r\nForwarded: for=6.6.6.6\r\nX-Real-IP: 6.6.6.6\r\nCF-Connecting-IP: 6.6.6.6\r\nX-Other: kept\r\n\r\n";
+
+#[tokio::test]
+async fn forwarded_headers_stripped_by_default() {
+    let mut s = Server::start("spoof", |_| {}).await;
+    let t = raw(s.addr, SPOOF).await.text();
+    assert!(t.contains("remote=127.0.0.1\n"), "{t}");
+    assert!(t.contains("x-other: kept\n"), "{t}");
+    assert!(!t.contains("6.6.6.6"), "{t}");
+    assert!(!t.contains("x-forwarded"), "{t}");
+    assert!(!t.contains("evil"), "{t}");
+    s.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn trusted_proxy_keeps_headers_and_sets_remote_from_cf() {
+    let mut s = Server::start_full("trusted", |_| {}, true, Tuning::default()).await;
+    let t = raw(s.addr, SPOOF).await.text();
+    assert!(t.contains("remote=6.6.6.6\n"), "{t}");
+    assert!(t.contains("x-forwarded-for: 6.6.6.6\n"), "{t}");
+    assert!(t.contains("cf-connecting-ip: 6.6.6.6\n"), "{t}");
+    s.shutdown().await.unwrap();
+}
+
+#[test]
+fn trusted_proxy_ignored_for_non_loopback_peer() {
+    let mut headers = hyper::HeaderMap::new();
+    headers.insert("cf-connecting-ip", HeaderValue::from_static("6.6.6.6"));
+    headers.insert("x-forwarded-for", HeaderValue::from_static("6.6.6.6"));
+    let lan: SocketAddr = "192.168.1.20:5000".parse().unwrap();
+    let (list, remote) = php_headers(&headers, lan, true);
+    assert!(list.is_empty());
+    assert_eq!(remote, lan);
+    // Bozuk CF değeri: gerçek eş kalır.
+    let mut bad = hyper::HeaderMap::new();
+    bad.insert("cf-connecting-ip", HeaderValue::from_static("not-an-ip"));
+    let lo: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+    assert_eq!(php_headers(&bad, lo, true).1, lo);
+}
+
+fn short(header_read: Duration) -> Tuning {
+    Tuning {
+        header_read_timeout: header_read,
+        write_stall_timeout: Duration::from_millis(500),
+        ..Tuning::default()
+    }
+}
+
+#[tokio::test]
+async fn slow_header_client_is_dropped() {
+    let mut s = Server::start_full(
+        "slowloris",
+        |_| {},
+        false,
+        short(Duration::from_millis(600)),
+    )
+    .await;
+    let mut stream = TcpStream::connect(s.addr).await.unwrap();
+    let started = Instant::now();
+    // Saniyede bir bayt (testte 150 ms'de bir): başlık hiç bitmez.
+    let request = b"GET /style.css HTTP/1.1\r\nHost: x\r\nX-Slow: aaaaaaaaaaaaaaaaaaaaaaaa";
+    let mut closed = false;
+    for b in request {
+        if stream.write_all(&[*b]).await.is_err() {
+            closed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        if started.elapsed() > Duration::from_secs(3) {
+            break;
+        }
+    }
+    if !closed {
+        let mut buf = Vec::new();
+        let read = tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut buf)).await;
+        closed = matches!(read, Ok(Ok(_)) | Ok(Err(_)));
+    }
+    assert!(closed, "slow client must be disconnected");
+    assert!(started.elapsed() < Duration::from_secs(4));
+    s.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn idle_keep_alive_is_closed() {
+    let mut s = Server::start_full("idle", |_| {}, false, short(Duration::from_millis(400))).await;
+    let mut stream = TcpStream::connect(s.addr).await.unwrap();
+    stream
+        .write_all(b"GET /style.css HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = Vec::new();
+    // Yanıt gelir, sonra bağlantı boşta kalınca sunucu kapatır (EOF).
+    let read = tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut buf)).await;
+    assert!(read.is_ok(), "idle keep-alive not closed");
+    assert!(String::from_utf8_lossy(&buf).starts_with("HTTP/1.1 200"));
+    s.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn client_that_stops_reading_is_dropped() {
+    let mut s = Server::start_full("stall", |_| {}, false, short(Duration::from_secs(5))).await;
+    // Büyük yanıtı iste ama hiç okuma: soket tamponları dolar, yazma ilerlemez.
+    let big: Vec<u8> = vec![b'z'; 32 * 1024 * 1024];
+    fs::write(s.dir.join("site/huge.pdf"), &big).unwrap();
+    let stream = std::net::TcpStream::connect(s.addr).unwrap();
+    use std::io::Write as _;
+    (&stream)
+        .write_all(b"GET /huge.pdf HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    // Sunucu ~0,5 sn sonra vazgeçer; kapanış bağlantıyı (ve izni) bırakır.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let started = Instant::now();
+    tokio::time::timeout(Duration::from_secs(4), s.shutdown())
+        .await
+        .expect("stalled connection must not block drain")
+        .unwrap();
+    // Boşaltma 10 sn beklemeden bitti: bağlantı zaten kapanmıştı.
+    assert!(started.elapsed() < Duration::from_secs(2));
+    drop(stream);
+}
+
+#[tokio::test]
+async fn per_ip_cap_skips_loopback_and_limits_others() {
+    let s = Server::start_full(
+        "perip",
+        |_| {},
+        false,
+        Tuning {
+            max_connections_per_ip: 1,
+            ..Tuning::default()
+        },
+    )
+    .await;
+    // Loopback sınırsız: iki açık bağlantı da hizmet alır.
+    let _a = TcpStream::connect(s.addr).await.unwrap();
+    assert_eq!(req(s.addr, "GET", "/style.css").await.status, 200);
+    // Doğrudan sayaç: loopback dışı IP'de ikinci yuva verilmez, ilki bırakılınca açılır.
+    let state = Arc::new(State {
+        config: ServerConfig {
+            bind: s.addr,
+            document_root: s.dir.clone(),
+            php_document_root: String::new(),
+            windows_paths: false,
+            limits: Limits::default(),
+            trusted_proxy_headers: false,
+        },
+        php: Arc::new(FakePhp),
+        tuning: Tuning {
+            max_connections_per_ip: 1,
+            ..Tuning::default()
+        },
+        per_ip: Mutex::new(HashMap::new()),
+    });
+    let ip: IpAddr = "10.0.0.5".parse().unwrap();
+    let first = IpSlot::take(&state, ip).unwrap();
+    assert!(IpSlot::take(&state, ip).is_none());
+    assert!(IpSlot::take(&state, "10.0.0.6".parse().unwrap()).is_some());
+    drop(first);
+    assert!(IpSlot::take(&state, ip).is_some());
+    assert!(matches!(
+        IpSlot::take(&state, "127.0.0.1".parse().unwrap()),
+        Some(None)
+    ));
 }
