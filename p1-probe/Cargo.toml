@@ -1,0 +1,13 @@
+[package]
+name = "p1-fastcgi-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+# Probe only: never a dependency of the production engine or either runner.
+
+[dependencies]
+tokio = { version = "=1.54.2", features = ["rt", "macros", "net", "io-util", "time"] }
+hyper = { version = "=1.13.1", features = ["client", "server", "http1"] }
+hyper-util = { version = "=0.1.22", features = ["tokio"] }
+http-body-util = "=0.1.5"
+fastcgi-client = { version = "=0.12.0", features = ["tokio", "http"] }

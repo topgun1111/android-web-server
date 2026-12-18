@@ -52,6 +52,9 @@ jobs:
           php-version: '8.4'
           coverage: none
       - run: cargo test --workspace --locked
+      - name: Build test-only P1 Rust FastCGI probe
+        if: needs.release-plan.outputs.tag == ''
+        run: cargo build --release --locked -p p1-fastcgi-probe
       - run: cargo build --release --locked -p web-server-windows
       - name: Package and test portable Windows build
         shell: pwsh
@@ -72,6 +75,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item Env:SERVER_LAN
           ./tools/smoke-windows-desktop.ps1 -PackageDirectory $portable
+
+      - name: P1.0 Windows PHP-CGI feasibility (test-only)
+        if: needs.release-plan.outputs.tag == ''
+        shell: pwsh
+        run: |
+          $portable = Join-Path $env:RUNNER_TEMP 'portable windows'
+          python tools/p1-windows-fastcgi.py --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/p1-windows-fastcgi.py --php-cgi (Join-Path $portable 'php/php-cgi.exe') --rust-probe (Join-Path $PWD 'target/release/p1-fastcgi-probe.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build and test Windows installer
         if: needs.release-plan.outputs.tag != ''
@@ -137,6 +150,12 @@ jobs:
       - run: rustup target add aarch64-linux-android x86_64-linux-android
       - run: cargo check --locked -p web-server-engine --target aarch64-linux-android
       - run: cargo check --locked -p web-server-engine --target x86_64-linux-android
+      - run: cargo test --locked -p p1-fastcgi-probe
+      - run: cargo check --locked -p p1-fastcgi-probe --target aarch64-linux-android
+      - run: cargo check --locked -p p1-fastcgi-probe --target x86_64-linux-android
+      - run: |
+          python3 tools/p1-android-fastcgi.py --self-test
+          python3 tools/p1-windows-fastcgi.py --self-test
 
   android-app:
     needs: release-plan
@@ -193,6 +212,20 @@ jobs:
           (cd "$stable" && VERSION_CODE=2 gradle assembleDebug)
           cp "$stable/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/stable-debug.apk"
           echo "STABLE_APK=$RUNNER_TEMP/stable-debug.apk" >> "$GITHUB_ENV"
+      - name: P1.0 test-only Android FPM runtime and native probes
+        if: needs.release-plan.outputs.tag == ''
+        run: |
+          set -euo pipefail
+          bash tools/p1-android-runtime.sh prepare "$RUNNER_TEMP/p1-android-original.rootfs"
+          ndk="${ANDROID_HOME}/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          for target in aarch64-linux-android x86_64-linux-android; do
+            rustup target add "$target"
+            RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" cargo \
+              --config "target.$target.linker='$ndk/${target}26-clang'" build --release --locked -p p1-fastcgi-probe --target "$target"
+            ls -l "target/$target/release/p1-fastcgi-probe"
+          done
+          install -D -m 755 target/x86_64-linux-android/release/p1-fastcgi-probe app/src/main/jniLibs/x86_64/libp1_fastcgi_probe.so
+          echo "P1_ANDROID_PROBE=1" >> "$GITHUB_ENV"
       - run: VERSION_CODE=3 gradle assembleDebug
       - name: Verify both runners are packaged
         run: |
@@ -211,7 +244,13 @@ jobs:
           api-level: 34
           arch: x86_64
           disable-animations: true
-          script: python3 tools/smoke.py && adb logcat -d -s LocalWebServer:I | grep -F 'Rust PHP runner started'
+          script: python3 tools/smoke.py && adb logcat -d -s LocalWebServer:I | grep -F 'Rust PHP runner started' && if [ "${P1_ANDROID_PROBE:-0}" = 1 ]; then python3 tools/p1-android-fastcgi.py --after-smoke --rust-probe libp1_fastcgi_probe.so; fi
+      - name: Restore normal Android runtime and remove test JNI executable
+        if: always() && needs.release-plan.outputs.tag == ''
+        run: |
+          set -euo pipefail
+          bash tools/p1-android-runtime.sh restore "$RUNNER_TEMP/p1-android-original.rootfs"
+          rm -f app/src/main/jniLibs/x86_64/libp1_fastcgi_probe.so
       - name: Sign and verify Android Rust APK
         if: needs.release-plan.outputs.tag != ''
         env:
