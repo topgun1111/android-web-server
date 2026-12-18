@@ -17,14 +17,14 @@ Legend: I = implementation staged, V = verified by execution, P = pending. A pha
 
 | Phase | Scope | Implementation | Verification |
 |---|---|---|---|
-| S1 | Timing, metrics, benchmark | I | Windows benchmark passed; Android and baseline comparison pending |
-| S2 | Safe gzip/Brotli compression | I | Rust and Windows runtime tests passed; Android pending |
-| S3 | Conditional caching | I | Rust and Windows runtime tests passed; Android pending |
-| S4 | PHP OPcache and worker settings | I | Host Java smoke, runner and Windows OPcache tests passed; Android pending |
-| S5 | File/storage path optimization | I | Rust tests and Windows runtime passed; Android storage comparison pending |
-| S6 | FastCGI streaming, backpressure and memory limits | I | Rust and packaged Windows tests passed; Android pending |
-| S7 | HTTP byte ranges and HEAD | I | Rust and Windows runtime tests passed; Android pending |
-| S8 | Optional Eco/Balanced/Performance profiles | I | Host Java smoke passed; UI/runtime pending |
+| S1 | Timing, metrics, benchmark | I | V — controlled baseline comparison and Android benchmark passed; latency trade-off noted |
+| S2 | Safe gzip/Brotli compression | I | V — engine and both packaged runtime checks passed |
+| S3 | Conditional caching | I | V — engine and both packaged runtime checks passed |
+| S4 | PHP OPcache and worker settings | I | V — real Windows CGI and Android FPM assertions passed |
+| S5 | File/storage path optimization | I | V — emulator shared and private storage benchmarks passed |
+| S6 | FastCGI streaming, backpressure and memory limits | I | V — engine and packaged runtime tests passed |
+| S7 | HTTP byte ranges and HEAD | I | V — engine and both packaged runtime checks passed |
+| S8 | Optional Eco/Balanced/Performance profiles | I | V — Android UI, restart semantics and FPM runtime passed |
 
 ### S1 — benchmark and telemetry
 
@@ -127,3 +127,11 @@ Push this implementation checkpoint and audit without release marker to Advanced
 - Update: Windows job 155436009029 subsequently completed SUCCESS, including packaged default/LAN/legacy/desktop checks. Actual fixed-baseline comparison and final publication packaging still pending on the third run; Android emulator remains the other blocker.
 
 - Latest status on 2026-12-18: third run 50382165879 Android-engine/FTP/release-plan GREEN; its Windows and Android jobs are still running. Second run 50381691524 Windows GREEN, Android emulator running. Resume by checking these jobs; if no failures, wait for third run comparison and profile checks, then perform release gates. No intermediate download.
+
+
+### Verification complete — 2026-12-18
+
+- Both [second run 50381691524](https://github.com/topgun1111/android-web-server/actions/runs/50381691524) and [third run 50382165879](https://github.com/topgun1111/android-web-server/actions/runs/50382165879) ended with all five verification jobs SUCCESS (Android engine, Android app/emulator, Windows, FTP, release-plan). Publish skipped intentionally; no new release. Third run: Windows job 155437709301, Android job 155437709192.
+- Windows fixed-baseline comparison (48 mixed requests per concurrency): bytes 13,384,768 -> 4,711,488 (64.8% less) at 1 and 4 connections; 13,384,768 -> 4,805,056 (64.1% less) at 16. At 20 Mbps the theoretical aggregate 13.38 MB vs 4.71 MB payload transmission is 5.35 vs 1.88 seconds, excluding overhead. Local p95 total latency actually increased: 14.58 -> 17.25 ms (1), 14.86 -> 26.74 ms (4), 14.61 -> 21.08 ms (16). Local throughput also decreased in this run. Report this trade-off honestly; no blanket speedup claim. Investigate/replicate if low local latency is critical; no actual internet/Vivo test performed.
+- Android emulator shared/app-private mixed workload p95 total (ms): 48.32/45.72 (1), 52.10/21.14 (4), 65.15/60.37 (16). Storage comparisons are emulator-only and workload/cache dependent. Compression and byte-range integrity checks passed in both.
+- Android profile selector, restart-only behavior and effective FPM settings passed. All seven core verification phases plus S8 now have executed test evidence. Final release-only installer/APK signing, delta asset/publication checks remain. User's most recent request was a status check; do not automatically publish in response to a status check. Resume release gates when continuing implementation, preserve Advanced-only scope.
