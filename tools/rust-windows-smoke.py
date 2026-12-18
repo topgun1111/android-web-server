@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from bench_http import provision, benchmark
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
@@ -51,6 +52,7 @@ def main():
         (root / "homework.php").write_text("<?php echo 'homework';", encoding="utf-8")
         (root / "save.php").write_text("<?php echo 'save';", encoding="utf-8")
         (root / "style.css").write_text("body {}", encoding="utf-8")
+        provision(root)
         (root / "index.php").write_text(
             "<?php\n"
             "if (!extension_loaded('mbstring') || !extension_loaded('mysqli') || !extension_loaded('zip')) { http_response_code(500); exit; }\n"
@@ -107,6 +109,8 @@ def main():
                     assert response.read() == b"sign-in"
                 with browser.open(address + "_android_server_check", timeout=2) as response:
                     assert response.headers.get("X-Android-Web-Server"), "missing readiness header"
+                if not legacy and not lan:
+                    benchmark(address)
                 children = child_processes(server.pid)
                 workers = [pid for pid, name in children if name.lower() == expected_child]
                 assert workers, children

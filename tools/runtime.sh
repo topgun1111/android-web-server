@@ -41,6 +41,7 @@ for abi in "$@"; do
         # Rust motoru PHP sayfalarını PRoot içindeki php-fpm84 ile çalıştırır.
         test -x /usr/sbin/php-fpm84
         test -f /usr/lib/php84/modules/opcache.so
+        php84 -m | grep -qi "^Zend OPcache$"
         mkdir -p /site /tmp/sessions
     ')
     trap 'docker rm -f "$container" >/dev/null 2>&1 || true; sudo rm -rf "$work"' EXIT

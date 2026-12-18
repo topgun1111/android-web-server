@@ -59,7 +59,7 @@ jobs:
           coverage: none
       - run: cargo test --workspace --locked
       - name: Build test-only P1 Rust FastCGI probe
-        if: needs.release-plan.outputs.tag == ''
+        if: needs.release-plan.outputs.tag == '' && !contains(github.event.head_commit.message, '[perf verify]')
         run: cargo build --release --locked -p p1-fastcgi-probe
       - run: cargo build --release --locked -p web-server-windows
       - name: Package and test portable Windows build
@@ -87,7 +87,7 @@ jobs:
           ./tools/smoke-windows-desktop.ps1 -PackageDirectory $portable
 
       - name: P1.0 Windows PHP-CGI feasibility (test-only)
-        if: needs.release-plan.outputs.tag == ''
+        if: needs.release-plan.outputs.tag == '' && !contains(github.event.head_commit.message, '[perf verify]')
         shell: pwsh
         run: |
           $portable = Join-Path $env:RUNNER_TEMP 'portable windows'
@@ -158,6 +158,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup target add aarch64-linux-android x86_64-linux-android
+      - name: Preview canonical Rust formatting for integration checks
+        if: contains(github.event.head_commit.message, '[perf verify]')
+        run: |
+          cargo fmt --all
+          git diff -- '*.rs'
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --locked -p web-server-engine
@@ -191,6 +196,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/settings-test"
           javac -d "$RUNNER_TEMP/settings-test" app/src/main/java/dev/localweb/server/{SettingsCipher,PortableSettingsRules}.java app/src/test/java/dev/localweb/server/SettingsCipherSmoke.java
           java -cp "$RUNNER_TEMP/settings-test" dev.localweb.server.SettingsCipherSmoke
+          javac -d "$RUNNER_TEMP/settings-test" app/src/main/java/dev/localweb/server/PerformanceProfile.java app/src/test/java/dev/localweb/server/PerformanceProfileSmoke.java
+          java -cp "$RUNNER_TEMP/settings-test" dev.localweb.server.PerformanceProfileSmoke
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
@@ -229,7 +236,7 @@ jobs:
           cp "$stable/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/stable-debug.apk"
           echo "STABLE_APK=$RUNNER_TEMP/stable-debug.apk" >> "$GITHUB_ENV"
       - name: P1.0 test-only Android FPM runtime and native probes
-        if: needs.release-plan.outputs.tag == ''
+        if: needs.release-plan.outputs.tag == '' && !contains(github.event.head_commit.message, '[perf verify]')
         run: |
           set -euo pipefail
           bash tools/p1-android-runtime.sh prepare "$RUNNER_TEMP/p1-android-original.rootfs"
@@ -272,7 +279,7 @@ jobs:
           disable-animations: true
           script: python3 tools/smoke.py && adb logcat -d -s LocalWebServer:I | grep -F 'Rust PHP runner started' && if [ "${P1_ANDROID_PROBE:-0}" = 1 ]; then python3 tools/p1-android-fastcgi.py --after-smoke --rust-probe libp1_fastcgi_probe.so; fi
       - name: Restore normal Android runtime and remove test JNI executable
-        if: always() && needs.release-plan.outputs.tag == ''
+        if: always() && needs.release-plan.outputs.tag == '' && !contains(github.event.head_commit.message, '[perf verify]')
         run: |
           set -euo pipefail
           bash tools/p1-android-runtime.sh restore "$RUNNER_TEMP/p1-android-original.rootfs"

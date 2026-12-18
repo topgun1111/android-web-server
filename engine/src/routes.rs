@@ -70,18 +70,45 @@ pub fn resolve_file(raw_path: &str, document_root: &Path, windows_paths: bool) -
 
 fn resolve_rewritten(path: &str, document_root: &Path, windows: bool) -> Option<Route> {
     let root = canonical(document_root)?;
-    if !root.is_dir() {
+    if !std::fs::metadata(&root).ok()?.is_dir() {
         return None;
     }
+    resolve_under_root(path, &root, windows)
+}
+
+/// Root is canonicalized and verified once at listener start. Every individual
+/// target is still canonicalized and checked for containment and blocked paths.
+pub(crate) fn resolve_canonical(raw_path: &str, root: &Path, windows: bool) -> Route {
+    if raw_path == CHECK_PATH {
+        return Route::Check;
+    }
+    let Ok(path) = String::from_utf8(raw_url_decode(raw_path)) else {
+        return Route::NotFound;
+    };
+    if is_blocked(&path, windows) {
+        return Route::NotFound;
+    }
+    resolve_under_root(rewrite(&path).unwrap_or(&path), root, windows)
+        .unwrap_or(Route::NotFound)
+}
+
+pub(crate) fn canonical_root(path: &Path) -> Option<PathBuf> {
+    let root = canonical(path)?;
+    std::fs::metadata(&root).ok()?.is_dir().then_some(root)
+}
+
+fn resolve_under_root(path: &str, root: &Path, windows: bool) -> Option<Route> {
     // "kök + yol": segmentleri tek tek ekle ("." ve ".." zaten engelli).
-    let mut target = root.clone();
+    let mut target = root.to_path_buf();
     for segment in path.split('/').filter(|s| !s.is_empty()) {
         target.push(segment);
     }
     let mut file = canonical(&target)?;
-    if file.is_dir() {
+    let mut metadata = std::fs::metadata(&file).ok()?;
+    if metadata.is_dir() {
         file =
             canonical(&file.join("index.php")).or_else(|| canonical(&file.join("index.html")))?;
+        metadata = std::fs::metadata(&file).ok()?;
     } else if path.ends_with('/') {
         // realpath("dosya/") PHP'de false döner.
         return None;
@@ -104,7 +131,7 @@ fn resolve_rewritten(path: &str, document_root: &Path, windows: bool) -> Option<
         return None;
     }
     let script_path = format!("/{}", &file_str[prefix.len()..]);
-    if is_blocked(&script_path, windows) || !file.is_file() {
+    if is_blocked(&script_path, windows) || !metadata.is_file() {
         return None;
     }
 

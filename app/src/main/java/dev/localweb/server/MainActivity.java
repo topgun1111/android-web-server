@@ -46,7 +46,7 @@ public final class MainActivity extends Activity {
     private Button[] tabs;
     private int selectedTab;
     private Button start, importSite, pullSite, update, openSite, check, backups, ftpSite, ftpLog;
-    private Button exportSettings, importSettings;
+    private Button exportSettings, importSettings, performanceProfile;
     private static void updateText(TextView view, String text) {
         if (!text.contentEquals(view.getText())) {
             view.setText(text);
@@ -85,7 +85,12 @@ public final class MainActivity extends Activity {
             ftpSite.setEnabled(ftpActive || (!busy && !WebService.active));
             ftpLog.setEnabled(FtpScreen.hasRecentLog());
             openSite.setEnabled(WebService.ready);
-            handler.postDelayed(this, 500);
+            PerformanceProfile selected = WebService.selectedProfile(MainActivity.this);
+            PerformanceProfile running = WebService.activeProfile;
+            updateText(performanceProfile, "Performans profili: " + selected.description()
+                    + (running != null && running != selected ? " (yeniden başlatın)" : ""));
+            performanceProfile.setEnabled(!busy);
+            if (resumed) handler.postDelayed(this, 500);
         }
     };
 
@@ -171,6 +176,7 @@ public final class MainActivity extends Activity {
             if (on) Toast.makeText(this, "Ekran kapalıyken sunucu çalışmaya devam edebilir; pil tüketimi artabilir.", Toast.LENGTH_LONG).show();
         });
         pages[0].addView(wake);
+        performanceProfile = add(pages[0], "Performans profili", view -> showPerformanceProfile());
         add(pages[2], "Site klasörünü seç", view -> showSiteLocation());
         ftpSite = add(pages[2], "FTP’den site al", view -> {
             if (FtpScreen.operationActive()) {
@@ -228,7 +234,6 @@ public final class MainActivity extends Activity {
         refreshUpdatePanel();
         setContentView(layout);
         selectTab(saved == null ? 0 : saved.getInt("tab", 0));
-        handler.post(refresh);
         if (saved == null) startFromNotification(getIntent());
     }
 
@@ -241,6 +246,25 @@ public final class MainActivity extends Activity {
         if (intent == null || !intent.getBooleanExtra(EXTRA_START_SERVER, false)) return;
         intent.removeExtra(EXTRA_START_SERVER);
         if (!busy && !WebService.active) startServer();
+    }
+
+    private void showPerformanceProfile() {
+        PerformanceProfile[] profiles = PerformanceProfile.values();
+        String[] names = new String[profiles.length];
+        for (int i = 0; i < profiles.length; i++) names[i] = profiles[i].description();
+        new AlertDialog.Builder(this)
+                .setTitle("Performans profili")
+                .setSingleChoiceItems(names, WebService.selectedProfile(this).ordinal(), (dialog, index) -> {
+                    WebService.setPerformanceProfile(this, profiles[index]);
+                    dialog.dismiss();
+                    String message = WebService.active
+                            ? "Değişiklik sonraki elle başlatmada uygulanacak. Sunucuyu kendiniz durdurup başlatın."
+                            : "Profil sonraki başlatmada uygulanacak.";
+                    if (profiles[index] == PerformanceProfile.PERFORMANCE)
+                        message += " Daha yüksek pil tüketimi ve ısınma olabilir.";
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                })
+                .setNegativeButton("İptal", null).show();
     }
 
     private void startServer() {
@@ -1069,10 +1093,13 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        handler.removeCallbacks(refresh);
+        handler.post(refresh);
     }
 
     @Override protected void onPause() {
         resumed = false;
+        handler.removeCallbacks(refresh);
         super.onPause();
     }
 

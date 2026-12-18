@@ -3,7 +3,7 @@
 //! Statik dosyaları kendisi akıtır, PHP sayfalarını `PhpBackend` üzerinden gönderir.
 //! Yol kuralları `crate::routes` içindedir (router.php'nin birebir karşılığı).
 use crate::config::ServerConfig;
-use crate::php::{PhpBackend, PhpError, PhpRequest, PhpResponse};
+use crate::php::{PhpBackend, PhpBody, PhpError, PhpRequest, PhpStreamResponse};
 use crate::routes::{self, Route};
 use bytes::{Bytes, BytesMut};
 use http_body_util::{BodyExt, Limited};
@@ -13,7 +13,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
@@ -29,6 +29,8 @@ use tokio::net::TcpListener;
 use tokio::sync::{watch, Semaphore};
 use tokio::task::JoinSet;
 
+mod compression;
+mod static_files;
 #[cfg(test)]
 mod tests;
 
@@ -103,7 +105,12 @@ pub(crate) async fn serve_tuned(
     shutdown: impl Future<Output = ()> + Send,
     tuning: Tuning,
 ) -> io::Result<()> {
+    let root = routes::canonical_root(&config.document_root)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "site directory unavailable"))?;
     let state = Arc::new(State {
+        php_admission: Arc::new(Semaphore::new(config.limits.max_pending_php.max(1))),
+        upload_budget: Arc::new(Semaphore::new(upload_units(config.limits.max_queued_body_bytes))),
+        root,
         config,
         php,
         tuning,
@@ -165,6 +172,14 @@ struct State {
     php: Arc<dyn PhpBackend>,
     tuning: Tuning,
     per_ip: Mutex<HashMap<IpAddr, usize>>,
+    root: std::path::PathBuf,
+    php_admission: Arc<Semaphore>,
+    upload_budget: Arc<Semaphore>,
+}
+
+const UPLOAD_UNIT: usize = 1024 * 1024;
+fn upload_units(bytes: usize) -> usize {
+    bytes.div_ceil(UPLOAD_UNIT).max(1).min(u32::MAX as usize)
 }
 
 /// IP başına açık bağlantı sayacı; düşünce azaltır.
@@ -266,13 +281,15 @@ async fn handle(
     let path = request.uri().path().to_owned();
     // Yol çözümleme dosya sistemi çağrıları yapar (realpath/stat); Android'in paylaşılan
     // depolamasında (FUSE) yavaş olabilir. Ağ iş parçacığını bloklamaması için ayrı havuzda.
-    let mut route = {
+    let mut route = if path == routes::CHECK_PATH {
+        Route::Check
+    } else {
         let (path, root, windows) = (
             path.clone(),
-            config.document_root.clone(),
+            state.root.clone(),
             config.windows_paths,
         );
-        tokio::task::spawn_blocking(move || routes::resolve(&path, &root, windows))
+        tokio::task::spawn_blocking(move || routes::resolve_canonical(&path, &root, windows))
             .await
             .unwrap_or(Route::NotFound)
     };
@@ -287,7 +304,11 @@ async fn handle(
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             return finish(response);
         }
-        route = routes::resolve_file(&path, &config.document_root, config.windows_paths);
+        let root = state.root.clone();
+        let windows = config.windows_paths;
+        route = tokio::task::spawn_blocking(move || routes::resolve_file(&path, &root, windows))
+            .await
+            .unwrap_or(Route::NotFound);
     }
 
     let kind = match &route {
@@ -308,6 +329,7 @@ async fn handle(
         eprintln!("[AWS] POST {kind} başladı #{id}");
     }
 
+    let route_ms = started.elapsed().as_millis();
     let response = match route {
         Route::Php { script_name, .. } => {
             php_response(state, request, script_name, remote, local).await
@@ -315,7 +337,7 @@ async fn handle(
         Route::Static {
             host_path,
             content_type,
-        } => static_response(request.method(), &host_path, content_type).await,
+        } => static_files::static_response(&request, &host_path, content_type).await,
         Route::NotFound | Route::Check => unreachable!("handled above"),
     };
     let ms = started.elapsed().as_millis();
@@ -323,7 +345,21 @@ async fn handle(
         "[AWS] {method} {kind} HTTP {} · {ms} ms #{id}",
         response.status().as_u16()
     );
-    finish(response)
+    let mut response = finish(response);
+    let status = response.status().as_u16();
+    let body = std::mem::replace(response.body_mut(), ResBody::empty());
+    let complete = body.is_end_stream() || method == "HEAD";
+    *response.body_mut() = ResBody::Measured(Box::new(body), BodyMeasurement {
+        started,
+        route_ms,
+        head_ms: ms,
+        bytes: 0,
+        kind,
+        id,
+        status,
+        complete,
+    });
+    response
 }
 
 /// Her yanıtta uygulamaların aradığı başlık + PHP koymadıysa güvenli varsayılanlar.
@@ -376,53 +412,6 @@ fn text(status: StatusCode, body: &'static str) -> Response<ResBody> {
     response
 }
 
-async fn static_response(
-    method: &Method,
-    path: &std::path::Path,
-    content_type: &'static str,
-) -> Response<ResBody> {
-    if method != Method::GET && method != Method::HEAD {
-        let mut response = text(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
-        response
-            .headers_mut()
-            .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
-        return response;
-    }
-    let opened = async {
-        let file = tokio::fs::File::open(path).await?;
-        let meta = file.metadata().await?;
-        Ok::<_, io::Error>((file, meta))
-    }
-    .await;
-    let Ok((file, meta)) = opened else {
-        // Yönlendirme ile açma arasında silinmiş olabilir.
-        return text(StatusCode::NOT_FOUND, "Not found");
-    };
-    let len = meta.len();
-    let body = if method == Method::HEAD {
-        ResBody::empty()
-    } else {
-        ResBody::File(FileBody {
-            file,
-            remaining: len,
-        })
-    };
-    let mut response = Response::new(body);
-    let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    if let Some(date) = meta.modified().ok().and_then(http_date) {
-        if let Ok(value) = HeaderValue::from_str(&date) {
-            headers.insert(header::LAST_MODIFIED, value);
-        }
-    }
-    response
-}
-
 async fn php_response(
     state: &State,
     request: Request<Incoming>,
@@ -442,6 +431,16 @@ async fn php_response(
         return text(StatusCode::PAYLOAD_TOO_LARGE, "Payload too large");
     }
 
+    let Ok(admission) = state.php_admission.clone().try_acquire_owned() else {
+        return busy_response();
+    };
+    // Reserve maximum for chunked/unknown requests; GET with a proven empty
+    // body uses only one unit. Never reserve based only on a forged header.
+    let expected = request.body().size_hint().exact()
+        .and_then(|n| usize::try_from(n).ok()).unwrap_or(max_body);
+    let Ok(budget) = state.upload_budget.clone().try_acquire_many_owned(upload_units(expected.min(max_body)) as u32) else {
+        return busy_response();
+    };
     let (parts, body) = request.into_parts();
     let deadline = tokio::time::Instant::now() + limits.php_timeout;
     let body = match tokio::time::timeout_at(deadline, Limited::new(body, max_body).collect()).await
@@ -475,8 +474,13 @@ async fn php_response(
         body,
     };
 
-    match tokio::time::timeout_at(deadline, state.php.handle(php_request)).await {
-        Ok(Ok(response)) => map_php(response),
+    match tokio::time::timeout_at(deadline, state.php.handle_stream(php_request)).await {
+        Ok(Ok(mut response)) => {
+            response.body.retain(admission);
+            response.body.retain(budget);
+            let response = map_php(response);
+            maybe_compress_public_php(&parts.method, parts.uri.path(), parts.uri.query().is_some(), &parts.headers, response).await
+        }
         Ok(Err(PhpError::Timeout)) | Err(_) => text(StatusCode::GATEWAY_TIMEOUT, "Gateway timeout"),
         Ok(Err(error)) => {
             // Ayrıntı yalnızca sunucu kaydına; istemciye genel metin.
@@ -502,12 +506,18 @@ fn is_dropped_header(name: &HeaderName) -> bool {
     )
 }
 
-fn map_php(php: PhpResponse) -> Response<ResBody> {
+fn busy_response() -> Response<ResBody> {
+    let mut response = text(StatusCode::SERVICE_UNAVAILABLE, "Server busy");
+    response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+    response
+}
+
+fn map_php(php: PhpStreamResponse) -> Response<ResBody> {
     let status = match StatusCode::from_u16(php.status) {
         Ok(status) if !status.is_informational() => status,
         _ => return text(StatusCode::BAD_GATEWAY, "Bad gateway"),
     };
-    let mut response = Response::new(ResBody::full(php.body));
+    let mut response = Response::new(ResBody::Php(php.body));
     *response.status_mut() = status;
     let headers = response.headers_mut();
     for (name, value) in php.headers {
@@ -521,12 +531,92 @@ fn map_php(php: PhpResponse) -> Response<ResBody> {
             headers.append(name, value);
         }
     }
+    if let Some(length) = php.head_content_length {
+        if status != StatusCode::NO_CONTENT && status != StatusCode::NOT_MODIFIED {
+            headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+        }
+    }
     if !headers.contains_key(header::CONTENT_TYPE) {
         headers.insert(
             header::CONTENT_TYPE,
             HeaderValue::from_static("text/html; charset=UTF-8"),
         );
     }
+    if !headers.contains_key(header::CACHE_CONTROL) {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    }
+    response
+}
+
+/// Only explicitly public, anonymous, queryless dynamic content can be compressed
+/// automatically. Never compress private/session/token-bearing responses here.
+async fn maybe_compress_public_php(
+    method: &Method,
+    path: &str,
+    has_query: bool,
+    request_headers: &hyper::HeaderMap,
+    mut response: Response<ResBody>,
+) -> Response<ResBody> {
+    let h = response.headers();
+    let cache = h.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let directives: Vec<_> = cache.split(',').map(|v| v.trim().to_ascii_lowercase()).collect();
+    let content_type = h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+    let media = content_type.split(';').next().unwrap_or("").trim();
+    let eligible = method == Method::GET
+        && !has_query
+        && !path.contains("/hmwrk/")
+        && !matches!(path, "/portal.php" | "/homework.php" | "/auth.php")
+        && !path.contains('%')
+        && response.status() == StatusCode::OK
+        && directives.iter().any(|v| v == "public")
+        && !directives.iter().any(|v| matches!(v.split('=').next().unwrap_or("").trim(), "private" | "no-store" | "no-cache" | "no-transform"))
+        && ![header::COOKIE, header::AUTHORIZATION, header::RANGE].iter().any(|key| request_headers.contains_key(key))
+        && !request_headers.keys().any(|name| name.as_str().starts_with("cf-access-"))
+        && ![header::SET_COOKIE, header::CONTENT_ENCODING, header::CONTENT_RANGE].iter().any(|key| h.contains_key(key))
+        && !h.contains_key(header::VARY)
+        && matches!(media, "text/html" | "text/plain" | "text/css" | "text/javascript" | "application/json" | "image/svg+xml");
+    if !eligible {
+        return response;
+    }
+    response.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    if !matches!(compression::preferences(request_headers).select(true), Some(compression::Encoding::Gzip | compression::Encoding::Brotli)) {
+        return response;
+    }
+    let mut body = std::mem::replace(response.body_mut(), ResBody::empty());
+    let mut prefix = VecDeque::new();
+    let mut size = 0;
+    // At most 128 KiB + a single FastCGI frame. Large responses continue
+    // streaming without buffering everything or changing the representation.
+    while size <= compression::MAX_COMPRESS_BYTES as usize {
+        match body.frame().await {
+            Some(Ok(frame)) => {
+                if let Ok(bytes) = frame.into_data() {
+                    size += bytes.len();
+                    prefix.push_back(bytes);
+                }
+            }
+            Some(Err(_)) => return text(StatusCode::BAD_GATEWAY, "Bad gateway"),
+            None => {
+                let mut plain = BytesMut::with_capacity(size);
+                for chunk in prefix {
+                    plain.extend_from_slice(&chunk);
+                }
+                let plain = plain.freeze();
+                if let Some((encoding, encoded)) = compression::compress_public_bytes(request_headers, &plain, &content_type).await {
+                    response.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding.name()));
+                    response.headers_mut().remove(header::ETAG);
+                    response.headers_mut().remove("content-md5");
+                    response.headers_mut().remove("digest");
+                    response.headers_mut().remove("content-digest");
+                    *response.body_mut() = ResBody::full(encoded);
+                } else {
+                    *response.body_mut() = ResBody::full(plain);
+                }
+                return response;
+            }
+        }
+    }
+    *response.body_mut() = ResBody::Prefix(prefix, Box::new(body));
     response
 }
 
@@ -665,6 +755,9 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for StallGuard<S> {
 pub enum ResBody {
     Bytes(Option<Bytes>),
     File(FileBody),
+    Php(PhpBody),
+    Measured(Box<ResBody>, BodyMeasurement),
+    Prefix(VecDeque<Bytes>, Box<ResBody>),
 }
 
 impl ResBody {
@@ -692,6 +785,28 @@ impl Body for ResBody {
     ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
         match self.get_mut() {
             Self::Bytes(bytes) => Poll::Ready(bytes.take().map(|b| Ok(Frame::data(b)))),
+            Self::Php(body) => match body.poll_chunk(cx) {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(chunk) => Poll::Ready(chunk.map(|r| r.map(Frame::data).map_err(io::Error::other))),
+            },
+            Self::Measured(inner, meter) => {
+                let result = Pin::new(inner.as_mut()).poll_frame(cx);
+                match &result {
+                    Poll::Ready(Some(Ok(frame))) => {
+                        meter.bytes += frame.data_ref().map_or(0, |b| b.len() as u64);
+                        meter.complete = inner.is_end_stream();
+                    }
+                    Poll::Ready(None) => meter.complete = true,
+                    _ => {}
+                }
+                result
+            }
+            Self::Prefix(prefix, inner) => {
+                match prefix.pop_front() {
+                    Some(chunk) => Poll::Ready(Some(Ok(Frame::data(chunk)))),
+                    None => Pin::new(inner.as_mut()).poll_frame(cx),
+                }
+            }
             Self::File(body) => {
                 if body.remaining == 0 {
                     return Poll::Ready(None);
@@ -722,6 +837,9 @@ impl Body for ResBody {
         match self {
             Self::Bytes(bytes) => bytes.is_none(),
             Self::File(body) => body.remaining == 0,
+            Self::Php(body) => body.is_end_stream(),
+            Self::Measured(inner, _) => inner.is_end_stream(),
+            Self::Prefix(prefix, inner) => prefix.is_empty() && inner.is_end_stream(),
         }
     }
 
@@ -731,6 +849,33 @@ impl Body for ResBody {
                 SizeHint::with_exact(bytes.as_ref().map_or(0, |b| b.len() as u64))
             }
             Self::File(body) => SizeHint::with_exact(body.remaining),
+            Self::Php(body) => body.size_hint(),
+            Self::Measured(inner, _) => inner.size_hint(),
+            Self::Prefix(_, _) => SizeHint::default(),
+        }
+    }
+}
+
+/// Counts body bytes handed to Hyper, not confirmed TCP/visitor delivery.
+pub struct BodyMeasurement {
+    started: Instant,
+    route_ms: u128,
+    head_ms: u128,
+    bytes: u64,
+    kind: &'static str,
+    id: String,
+    status: u16,
+    complete: bool,
+}
+
+impl Drop for BodyMeasurement {
+    fn drop(&mut self) {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        if self.kind != "static" || count % 16 == 0 || self.status >= 500 {
+            eprintln!("AWS_PERF {} {} route={}ms head={}ms body={}B total={}ms end={} #{}",
+                self.kind, self.status, self.route_ms, self.head_ms, self.bytes,
+                self.started.elapsed().as_millis(), self.complete, self.id);
         }
     }
 }

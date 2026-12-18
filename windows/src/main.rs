@@ -18,12 +18,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::Instant;
 use web_server_engine::config::{FastCgiEndpoint, Limits, ServerConfig};
 use web_server_engine::http::serve_listener;
 use web_server_engine::php::process::{free_loopback_port, php_cgi_command};
 use web_server_engine::php::{
-    FastCgiPool, PhpBackend, PhpError, PhpFuture, PhpRequest, PhpWorkers,
+    FastCgiPool, PhpBackend, PhpError, PhpFuture, PhpRequest, PhpStreamFuture, PhpWorkers,
 };
 use web_server_engine::status::{self, exit, State};
 use web_server_engine::supervisor::{
@@ -471,8 +472,8 @@ fn php_settings(command: &mut std::process::Command, php_cgi: &Path) {
 /// işçinin yuvası (`Slot`) güvenle değiştirilir; süren istekler eski havuzun Arc'ını tutar.
 struct WorkerBackend {
     slots: Vec<Mutex<Slot>>,
-    idle: Mutex<Vec<usize>>,
-    permits: Semaphore,
+    idle: Arc<Mutex<Vec<usize>>>,
+    permits: Arc<Semaphore>,
     timeout: Duration,
     max_response_bytes: usize,
     next: AtomicUsize,
@@ -488,8 +489,8 @@ impl WorkerBackend {
         let count = endpoints.len();
         let backend = Self {
             slots: Vec::new(),
-            idle: Mutex::new((0..count).collect()),
-            permits: Semaphore::new(count),
+            idle: Arc::new(Mutex::new((0..count).collect())),
+            permits: Arc::new(Semaphore::new(count)),
             timeout: limits.php_timeout,
             max_response_bytes: limits.max_php_response_bytes,
             next: AtomicUsize::new(0),
@@ -534,6 +535,40 @@ impl WorkerBackend {
         Some((slot.pool.clone(), slot.up))
     }
 
+    /// Shared worker selection for buffered tools and production streaming.
+    async fn acquire_worker(&self, deadline: Instant) -> Result<(Arc<FastCgiPool>, Lease), PhpError> {
+        let begin = Instant::now();
+        let permit = tokio::time::timeout_at(deadline, self.permits.clone().acquire_owned())
+            .await.map_err(|_| PhpError::Timeout)?
+            .map_err(|_| PhpError::Unavailable("pool closed".into()))?;
+        let queued = begin.elapsed();
+        if queued >= Duration::from_millis(50) {
+            eprintln!("AWS-ENGINE PHP queue wait {} ms", queued.as_millis());
+        }
+        // İzin alındıysa en az bir işçi boştadır. Sıra ile seç ki yük dağılsın;
+        // yeniden başlatılan işçiler yalnızca başka boş işçi yoksa seçilir.
+        let index = {
+            let mut idle = self.idle.lock()
+                .map_err(|_| PhpError::Unavailable("worker list poisoned".into()))?;
+            if idle.is_empty() {
+                return Err(PhpError::Unavailable("no idle worker".into()));
+            }
+            let up: Vec<usize> = (0..idle.len())
+                .filter(|&i| self.slot(idle[i]).is_some_and(|(_, up)| up))
+                .collect();
+            let turn = self.next.fetch_add(1, Ordering::Relaxed);
+            let position = if up.is_empty() { turn % idle.len() } else { up[turn % up.len()] };
+            idle.swap_remove(position)
+        };
+        let lease = Lease { idle: self.idle.clone(), index, _permit: permit };
+        let (pool, up) = self.slot(index)
+            .ok_or_else(|| PhpError::Unavailable("worker slot poisoned".into()))?;
+        if !up {
+            return Err(PhpError::Unavailable("PHP worker restarting".into()));
+        }
+        Ok((pool, lease))
+    }
+
     #[cfg(all(test, unix))]
     fn endpoint(&self, index: usize) -> FastCgiEndpoint {
         self.slot(index).unwrap().0.endpoint().clone()
@@ -541,12 +576,14 @@ impl WorkerBackend {
 }
 
 /// İşçiyi istek bitince (iptal/zaman aşımı dahil) boşta listesine geri koyar.
-struct Lease<'a> {
-    idle: &'a Mutex<Vec<usize>>,
+struct Lease {
+    idle: Arc<Mutex<Vec<usize>>>,
     index: usize,
+    // Drop::drop returns the slot before this owned permit's destructor releases it.
+    _permit: OwnedSemaphorePermit,
 }
 
-impl Drop for Lease<'_> {
+impl Drop for Lease {
     fn drop(&mut self) {
         if let Ok(mut idle) = self.idle.lock() {
             idle.push(self.index);
@@ -557,50 +594,21 @@ impl Drop for Lease<'_> {
 impl PhpBackend for WorkerBackend {
     fn handle(&self, request: PhpRequest) -> PhpFuture<'_> {
         Box::pin(async move {
-            let work = async {
-                let _permit = self
-                    .permits
-                    .acquire()
-                    .await
-                    .map_err(|_| PhpError::Unavailable("pool closed".into()))?;
-                // İzin alındıysa en az bir işçi boştadır. Sıra ile seç ki yük dağılsın;
-                // yeniden başlatılan (kapalı) işçiler yalnızca başka boş işçi yoksa seçilir.
-                let index = {
-                    let mut idle = self
-                        .idle
-                        .lock()
-                        .map_err(|_| PhpError::Unavailable("worker list poisoned".into()))?;
-                    if idle.is_empty() {
-                        return Err(PhpError::Unavailable("no idle worker".into()));
-                    }
-                    let up: Vec<usize> = (0..idle.len())
-                        .filter(|&i| self.slot(idle[i]).is_some_and(|(_, up)| up))
-                        .collect();
-                    let turn = self.next.fetch_add(1, Ordering::Relaxed);
-                    let position = if up.is_empty() {
-                        turn % idle.len()
-                    } else {
-                        up[turn % up.len()]
-                    };
-                    idle.swap_remove(position)
-                };
-                // `_lease`, `_permit`'ten önce düşer: işçi geri konmadan izin bırakılmaz.
-                let _lease = Lease {
-                    idle: &self.idle,
-                    index,
-                };
-                let (pool, up) = self
-                    .slot(index)
-                    .ok_or_else(|| PhpError::Unavailable("worker slot poisoned".into()))?;
-                if !up {
-                    // Yeniden başlatma sürüyor: beklemeden 502.
-                    return Err(PhpError::Unavailable("PHP worker restarting".into()));
-                }
-                pool.handle(request).await
-            };
-            tokio::time::timeout(self.timeout, work)
-                .await
-                .map_err(|_| PhpError::Timeout)?
+            let deadline = Instant::now() + self.timeout;
+            let (pool, _lease) = self.acquire_worker(deadline).await?;
+            tokio::time::timeout_at(deadline, pool.handle(request))
+                .await.map_err(|_| PhpError::Timeout)?
+        })
+    }
+
+    fn handle_stream(&self, request: PhpRequest) -> PhpStreamFuture<'_> {
+        Box::pin(async move {
+            let deadline = Instant::now() + self.timeout;
+            let (pool, lease) = self.acquire_worker(deadline).await?;
+            let mut response = pool.handle_stream_until(request, deadline).await?;
+            // The CGI worker must not become idle while the client's response is still pending.
+            response.body.retain(lease);
+            Ok(response)
         })
     }
 }

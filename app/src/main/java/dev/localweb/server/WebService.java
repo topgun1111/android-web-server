@@ -66,7 +66,22 @@ public final class WebService extends Service {
     private static final java.util.concurrent.ExecutorService WORK = java.util.concurrent.Executors.newSingleThreadExecutor();
     /** PRoot içindeki motor klasörü (fpm.conf, soket, günlük). */
     private static final String ENGINE_DIR = "tmp/aws-engine";
-    private static final int FPM_WORKERS = 4;
+    private static final String PROFILE_PREF = "performanceProfile";
+    static volatile PerformanceProfile activeProfile;
+    private PerformanceProfile profile = PerformanceProfile.BALANCED;
+
+    static PerformanceProfile selectedProfile(Context context) {
+        try {
+            return PerformanceProfile.parse(context.getSharedPreferences("server", MODE_PRIVATE)
+                    .getString(PROFILE_PREF, PerformanceProfile.BALANCED.key));
+        } catch (ClassCastException invalidPreference) {
+            return PerformanceProfile.BALANCED;
+        }
+    }
+
+    static void setPerformanceProfile(Context context, PerformanceProfile selected) {
+        context.getSharedPreferences("server", MODE_PRIVATE).edit().putString(PROFILE_PREF, selected.key).apply();
+    }
     private Process process;
     private int serverGroup;
     private boolean engine;
@@ -85,6 +100,8 @@ public final class WebService extends Service {
     @Override public synchronized int onStartCommand(Intent intent, int flags, int id) {
         Diagnostics.init(this);
         if (active) return START_NOT_STICKY;
+        profile = selectedProfile(this);
+        activeProfile = profile;
         active = true;
         running = this;
         port = 0;
@@ -176,6 +193,7 @@ public final class WebService extends Service {
             port = 0;
             if (cancelled) status = "Sunucu kapalı";
             active = false;
+            activeProfile = null;
             releaseCpuWakeLock();
             if (!cancelled) stopSelf(id);
         }
@@ -210,15 +228,26 @@ public final class WebService extends Service {
         if (engine) {
             // Rust dinler ve statik dosyaları verir; PHP sayfaları PRoot içindeki php-fpm84'e gider.
             killFpm(engineDir);
-            writeFpmConfig(engineDir);
+            writeFpmConfig(engineDir, profile);
             command.addAll(Arrays.asList(libs + "/libwebserver_runner.so", "--engine",
                     "--listen", "127.0.0.1:" + port, "--site", site.getPath(), "--php-root", "/site",
                     "--fpm-socket", socket.getPath(), "--fpm-log", new File(engineDir, "fpm-error.log").getPath(),
                     "--fpm-pid", new File(engineDir, "fpm.pid").getPath(),
-                    "--workers", String.valueOf(FPM_WORKERS), "--exit-on-stdin-eof", "--"));
+                    "--workers", String.valueOf(profile.phpWorkers),
+                    "--threads", String.valueOf(profile.rustThreads),
+                    "--verify-opcache", "--exit-on-stdin-eof", "--"));
             command.addAll(proot);
-            command.addAll(Arrays.asList("/usr/sbin/php-fpm84", "-F", "-R", "-y", "/" + ENGINE_DIR + "/fpm.conf"));
+            command.addAll(Arrays.asList("/usr/sbin/php-fpm84", "-F", "-R",
+                    "-d", "opcache.enable=1",
+                    "-d", "opcache.memory_consumption=" + profile.opcacheMegabytes,
+                    "-d", "opcache.validate_timestamps=1",
+                    "-d", "opcache.revalidate_freq=0",
+                    "-d", "opcache.jit_buffer_size=0",
+                    "-d", "realpath_cache_size=4M",
+                    "-d", "realpath_cache_ttl=60",
+                    "-y", "/" + ENGINE_DIR + "/fpm.conf"));
             Diagnostics.add("Rust HTTP motoru + PHP-FPM başlatılıyor");
+            Diagnostics.add("Performans profili: " + profile.description());
         } else {
             command.addAll(proot);
             command.addAll(Arrays.asList("/usr/bin/php84", "-d", "display_errors=0",
@@ -252,6 +281,17 @@ public final class WebService extends Service {
                 if (cancelled) continue;
                 if (line.equals("AWS_RUST_RUNNER=started")) {
                     android.util.Log.i("LocalWebServer", "Rust PHP runner started");
+                    continue;
+                }
+                if (engine && line.matches("AWS_PERF (portal|php|static) [0-9]{3} route=[0-9]+ms head=[0-9]+ms body=[0-9]+B total=[0-9]+ms end=(true|false) #[0-9a-f]{8}")) {
+                    Diagnostics.add(line);
+                    continue;
+                }
+                if (engine && line.matches("AWS_RUNTIME_PROBE=(active|inactive|unavailable) [0-9]+")) {
+                    String[] probe = line.substring("AWS_RUNTIME_PROBE=".length()).split(" ");
+                    String result = "active".equals(probe[0]) ? "etkin" : "inactive".equals(probe[0])
+                            ? "etkin değil" : "doğrulanamadı";
+                    Diagnostics.add("PHP-FPM OPcache: " + result + " · " + probe[1] + " ms");
                     continue;
                 }
                 if (engine && line.startsWith("AWS_STATE=")) {
@@ -316,7 +356,7 @@ public final class WebService extends Service {
     }
 
     /** Her başlatmada yeniden yazılır; eski soket ve günlük silinir. */
-    private static void writeFpmConfig(File dir) throws IOException {
+    private static void writeFpmConfig(File dir, PerformanceProfile profile) throws IOException {
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("PHP-FPM klasörü oluşturulamadı");
         try {
             android.system.Os.chmod(dir.getPath(), 0700);
@@ -339,7 +379,7 @@ public final class WebService extends Service {
                 + "listen = " + guest + "/fpm.sock\n"
                 + "listen.mode = 0600\n"
                 + "pm = static\n"
-                + "pm.max_children = " + FPM_WORKERS + "\n"
+                + "pm.max_children = " + profile.phpWorkers + "\n"
                 + "pm.max_requests = 500\n"
                 + "request_terminate_timeout = 120s\n"
                 + "catch_workers_output = yes\n"
@@ -349,6 +389,16 @@ public final class WebService extends Service {
                 + "php_value[session.save_path] = /tmp/sessions\n"
                 // Eski php -S (CLI) gibi süre sınırı yok; üst sınır request_terminate_timeout.
                 + "php_value[max_execution_time] = 0\n";
+        // Probe lives in the private runtime, outside the document root. The runner calls
+        // it directly over the Unix FastCGI socket before serving HTTP. Never expose it as a URL.
+        File probePending = new File(dir, "opcache-probe.php.pending");
+        try (OutputStream out = new FileOutputStream(probePending)) {
+            out.write(("<?php $s = function_exists('opcache_get_status') ? opcache_get_status(false) : false; "
+                    + "echo is_array($s) && !empty($s['opcache_enabled']) ? 'active' : 'inactive';")
+                    .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        }
+        java.nio.file.Files.move(probePending.toPath(), new File(dir, "opcache-probe.php").toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
         File pending = new File(dir, "fpm.conf.pending");
         try (OutputStream out = new FileOutputStream(pending)) {
             out.write(config.getBytes(java.nio.charset.StandardCharsets.UTF_8));

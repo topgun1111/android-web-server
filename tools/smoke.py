@@ -7,6 +7,7 @@ import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from bench_http import CSS, PHP, PUBLIC_PHP, MEDIA, benchmark
 
 PACKAGE = "dev.localweb.server.rust.advanced"
 STABLE_PACKAGE = "dev.localweb.server.rust"
@@ -71,6 +72,9 @@ if stable_apk:
     prepare_site(STABLE_PACKAGE, "<?php echo 'stable-only';")
 adb("install", "-g", apk)
 prepare_site(PACKAGE, "<?php echo strrev('KO-php');")
+for name, contents in (("bench.css", CSS.encode()), ("bench.php", PHP.encode()), ("bench-public.php", PUBLIC_PHP.encode()), ("bench.pdf", MEDIA)):
+    subprocess.run(["adb", "shell", "-T", f"run-as {PACKAGE} tee files/site/{name} >/dev/null"],
+                   input=contents, check=True)
 # Test düzeni Advanced'i 8090'da bekler; uygulamanın varsayılanı 8080'dir (Stable ile ortak adres).
 adb("shell", "run-as", PACKAGE, "mkdir", "-p", "shared_prefs")
 subprocess.run(["adb", "shell", "-T", f"run-as {PACKAGE} tee shared_prefs/ports.xml >/dev/null"],
@@ -150,6 +154,19 @@ if stable_apk:
 
 open_app(PACKAGE)
 start_site()
+# Read startup probe immediately; later benchmark events may evict it.
+for _ in range(10):
+    try:
+        log = adb("shell", "run-as", PACKAGE, "cat", "no_backup/diagnostics-recent.log")
+    except subprocess.CalledProcessError:
+        log = ""
+    probe = [line for line in log.splitlines() if "PHP-FPM OPcache:" in line]
+    if probe:
+        assert "etkin" in probe[-1] and "etkin değil" not in probe[-1], probe[-1]
+        break
+    time.sleep(.5)
+else:
+    raise AssertionError("Effective OPcache startup probe missing")
 if stable_apk:
     with urllib.request.urlopen("http://127.0.0.1:8080/", timeout=3) as response:
         assert response.read() == b"stable-only"
@@ -264,6 +281,7 @@ assert "POST portal HTTP 302" in report and "POST portal HTTP 401" in report, "M
 assert "fixture-only" not in report, "Submitted password leaked"
 tap("Kopyala")
 tap("Kapat")
+benchmark("http://127.0.0.1:8090")
 # This tests execution in Android/PRoot without creating a tunnel or using real credentials.
 tap("Site")
 assert any(n.get("text") == "Site ZIP’i aktar" for n in screen().iter("node"))

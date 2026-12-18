@@ -17,8 +17,13 @@ pub struct Limits {
     pub max_header_bytes: usize,
     /// Max request body (uploads/forms). Larger bodies get 413.
     pub max_body_bytes: usize,
-    /// Max PHP response size buffered from FastCGI (P1 buffers; streaming is P6).
+    /// Maximum PHP response bytes, including CGI output.
     pub max_php_response_bytes: usize,
+    /// Aggregate reserved upload bytes (1 MiB units). Large/chunked requests
+    /// reserve before reading the body, including while PHP is queued.
+    pub max_queued_body_bytes: usize,
+    /// Cap admitted PHP requests so a burst cannot queue hundreds of requests.
+    pub max_pending_php: usize,
     /// Whole-request deadline for PHP. Expiry gives 504.
     pub php_timeout: Duration,
     /// Concurrent client connections. Extra connections wait in the accept queue.
@@ -31,6 +36,8 @@ impl Default for Limits {
             max_header_bytes: 64 * 1024,
             max_body_bytes: 64 * 1024 * 1024,
             max_php_response_bytes: 64 * 1024 * 1024,
+            max_queued_body_bytes: 128 * 1024 * 1024,
+            max_pending_php: 32,
             php_timeout: Duration::from_secs(120),
             max_connections: 256,
         }

@@ -184,7 +184,8 @@ final class RuntimeFiles {
         boolean sessionsMoved = false;
         try {
             extract(context, stage);
-            if (!new File(stage, FPM).isFile()) throw new IOException("Paket PHP-FPM içermiyor");
+            if (!new File(stage, FPM).isFile() || !new File(stage, OPCACHE).isFile())
+                throw new IOException("Paket PHP-FPM / OPcache içermiyor");
             File tunnel = new File(root, "cloudflared");
             if (tunnel.isFile()) java.nio.file.Files.copy(tunnel.toPath(), new File(stage, "cloudflared").toPath(),
                     java.nio.file.StandardCopyOption.COPY_ATTRIBUTES);

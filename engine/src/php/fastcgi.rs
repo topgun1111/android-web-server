@@ -1,9 +1,13 @@
 //! Minimal FastCGI v1 client: one request per connection (FCGI_RESPONDER, request id 1, keep-conn 0).
 //! Tested against php-cgi (Windows/Linux) and php-fpm (Android PRoot, Linux).
-use super::{PhpError, PhpRequest, PhpResponse};
+use super::{PhpBody, PhpError, PhpRequest, PhpResponse, PhpStreamResponse};
 use crate::config::FastCgiEndpoint;
 use bytes::Bytes;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter};
+use std::sync::Arc;
+use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 const VERSION: u8 = 1;
 const REQUEST_ID: u16 = 1;
@@ -20,6 +24,217 @@ const RESPONDER: u16 = 1;
 pub const MAX_RECORD_CONTENT: usize = 65528;
 /// STDERR kept per request (rest is read and dropped). Only logged, never fails a request.
 pub const MAX_STDERR_BYTES: usize = 8 * 1024;
+/// Header bytes including their terminating blank line. Do not scan response bodies as headers.
+pub const MAX_CGI_HEADER_BYTES: usize = 64 * 1024;
+/// Backpressure: at most two 64 KiB records (plus one producer record) queued per response.
+const STREAM_CHUNKS: usize = 2;
+
+type ResponseHead = (u16, Vec<(String, Vec<u8>)>);
+
+/// Aborting the waiter before headers arrive must also terminate the owned producer.
+struct AbortOnDrop(Option<JoinHandle<Result<(), PhpError>>>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(task) = &self.0 {
+            task.abort();
+        }
+    }
+}
+
+/// Streaming FastCGI transaction, using one task that owns both the socket and the request body.
+/// The permit is held by both producer and consumer until each is done or cancelled.
+pub(crate) async fn send_request_stream(
+    endpoint: FastCgiEndpoint,
+    request: PhpRequest,
+    max_response_bytes: usize,
+    deadline: Instant,
+    permit: Arc<OwnedSemaphorePermit>,
+) -> Result<PhpStreamResponse, PhpError> {
+    let (head_tx, head_rx) = oneshot::channel();
+    let (tx, rx) = mpsc::channel(STREAM_CHUNKS);
+    let producer_permit = permit.clone();
+    let task = tokio::spawn(async move {
+        let _permit = producer_permit;
+        let work = async move {
+            let unavailable = |e: std::io::Error| PhpError::Unavailable(format!("connect: {e}"));
+            match endpoint {
+                FastCgiEndpoint::Tcp(addr) => {
+                    let stream = tokio::net::TcpStream::connect(addr).await.map_err(unavailable)?;
+                    let _ = stream.set_nodelay(true);
+                    stream_on_socket(stream, request, max_response_bytes, head_tx, tx).await
+                }
+                #[cfg(unix)]
+                FastCgiEndpoint::Unix(path) => {
+                    let stream = tokio::net::UnixStream::connect(path).await.map_err(unavailable)?;
+                    stream_on_socket(stream, request, max_response_bytes, head_tx, tx).await
+                }
+            }
+        };
+        tokio::time::timeout_at(deadline, work).await.map_err(|_| PhpError::Timeout)?
+    });
+    let mut task = AbortOnDrop(Some(task));
+    match head_rx.await {
+        Ok((status, headers)) => {
+            let mut body = PhpBody::streamed(rx, task.0.take().expect("producer task"));
+            body.retain(permit);
+            Ok(PhpStreamResponse { status, headers, body, head_content_length: None })
+        }
+        Err(_) => {
+            // No headers were emitted: join to get the real error without turning it into an EOF.
+            match task.0.as_mut().expect("producer task").await {
+                Ok(Err(error)) => Err(error),
+                _ => Err(PhpError::Unavailable("FastCGI stream ended before headers".into())),
+            }
+        }
+    }
+}
+
+async fn stream_on_socket<S>(
+    stream: S,
+    request: PhpRequest,
+    max_response_bytes: usize,
+    head_tx: oneshot::Sender<ResponseHead>,
+    tx: mpsc::Sender<Bytes>,
+) -> Result<(), PhpError>
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin,
+{
+    let head = encode_head(&request)?;
+    let (reader, writer) = tokio::io::split(stream);
+    let write = write_request(writer, head, &request.body);
+    let read = stream_response(reader, max_response_bytes, head_tx, tx);
+    tokio::pin!(write, read);
+    let mut write_error = None;
+    let mut writing = true;
+    let output = loop {
+        tokio::select! {
+            result = &mut write, if writing => {
+                writing = false;
+                write_error = result.err();
+            }
+            result = &mut read => break result,
+        }
+    };
+    match (output, write_error) {
+        (Err(PhpError::Unavailable(m)), Some(w)) => Err(PhpError::Unavailable(format!("{m} (write: {w})"))),
+        (output, _) => output,
+    }
+}
+
+/// Read FastCGI records incrementally. Header buffering is capped; body chunks follow
+/// the bounded channel into the HTTP response. EOF/errors after headers are NOT success.
+async fn stream_response<R: AsyncRead + Unpin>(
+    reader: R,
+    max_stdout: usize,
+    head_tx: oneshot::Sender<ResponseHead>,
+    tx: mpsc::Sender<Bytes>,
+) -> Result<(), PhpError> {
+    let mut reader = BufReader::with_capacity(64 * 1024, reader);
+    let mut content = vec![0u8; 65535 + 255];
+    let mut head_tx = Some(head_tx);
+    let mut header = Vec::new();
+    let mut stderr = Vec::new();
+    let mut stdout_bytes = 0usize;
+    let mut seen_record = false;
+    loop {
+        let (kind, len) = read_record(&mut reader, &mut content, seen_record).await?;
+        seen_record = true;
+        let data = &content[..len];
+        match kind {
+            STDOUT => {
+                stdout_bytes = stdout_bytes.checked_add(len).ok_or_else(|| PhpError::BadResponse("PHP response too large".into()))?;
+                if stdout_bytes > max_stdout {
+                    return Err(PhpError::BadResponse(format!("PHP response larger than {max_stdout} bytes")));
+                }
+                if let Some(sender) = head_tx.take() {
+                    // Retain only the header limit, not an entire record plus the entire limit.
+                    let old = header.len();
+                    let taken = data.len().min(MAX_CGI_HEADER_BYTES - old);
+                    header.extend_from_slice(&data[..taken]);
+                    let start = old.saturating_sub(3); // delimiter may cross records
+                    if let Some((relative_end, sep)) = find_header_end(&header[start..]) {
+                        let end = start + relative_end;
+                        let parsed = parse_head(&header[..end])?;
+                        sender.send(parsed).map_err(|_| PhpError::Unavailable("HTTP client closed before PHP headers".into()))?;
+                        send_chunk(&tx, &header[end + sep..]).await?;
+                        header = Vec::new();
+                        send_chunk(&tx, &data[taken..]).await?;
+                    } else {
+                        if header.len() == MAX_CGI_HEADER_BYTES {
+                            return Err(PhpError::BadResponse("CGI headers too large".into()));
+                        }
+                        head_tx = Some(sender);
+                    }
+                } else {
+                    send_chunk(&tx, data).await?;
+                }
+            }
+            STDERR => {
+                let room = MAX_STDERR_BYTES.saturating_sub(stderr.len());
+                stderr.extend_from_slice(&data[..data.len().min(room)]);
+            }
+            END_REQUEST => {
+                end_status(data)?;
+                if head_tx.is_some() {
+                    return Err(PhpError::BadResponse("missing CGI header end".into()));
+                }
+                if !stderr.is_empty() {
+                    log_stderr(&stderr);
+                }
+                return Ok(());
+            }
+            kind => return Err(PhpError::BadResponse(format!("unexpected FastCGI record type {kind}"))),
+        }
+    }
+}
+
+async fn send_chunk(tx: &mpsc::Sender<Bytes>, data: &[u8]) -> Result<(), PhpError> {
+    if !data.is_empty() {
+        // The record buffer is reused; copy at most one record into the bounded channel.
+        tx.send(Bytes::copy_from_slice(data)).await
+            .map_err(|_| PhpError::Unavailable("HTTP client closed PHP response".into()))?;
+    }
+    Ok(())
+}
+
+/// Common bounded record decoder for the buffered and streaming APIs.
+async fn read_record<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    content: &mut [u8],
+    seen_record: bool,
+) -> Result<(u8, usize), PhpError> {
+    let mut header = [0u8; 8];
+    if let Err(e) = reader.read_exact(&mut header).await {
+        return Err(if seen_record {
+            PhpError::BadResponse(format!("truncated FastCGI response: {e}"))
+        } else {
+            PhpError::Unavailable(format!("worker closed connection: {e}"))
+        });
+    }
+    if header[0] != VERSION {
+        return Err(PhpError::BadResponse("bad FastCGI version".into()));
+    }
+    if u16::from_be_bytes([header[2], header[3]]) != REQUEST_ID {
+        return Err(PhpError::BadResponse("unexpected FastCGI request id".into()));
+    }
+    let len = u16::from_be_bytes([header[4], header[5]]) as usize;
+    let total = len + header[6] as usize;
+    reader.read_exact(&mut content[..total]).await
+        .map_err(|e| PhpError::BadResponse(format!("truncated FastCGI record: {e}")))?;
+    Ok((header[1], len))
+}
+
+fn end_status(data: &[u8]) -> Result<(), PhpError> {
+    if data.len() != 8 {
+        return Err(PhpError::BadResponse("bad END_REQUEST length".into()));
+    }
+    match data[4] {
+        0 => Ok(()),
+        1 | 2 => Err(PhpError::Unavailable(format!("worker refused request (protocol status {})", data[4]))),
+        s => Err(PhpError::BadResponse(format!("FastCGI protocol status {s}"))),
+    }
+}
+
 
 /// Connects to the worker endpoint and runs one request on a fresh connection.
 pub async fn send_request(
@@ -269,31 +484,10 @@ pub async fn read_response<R: AsyncRead + Unpin>(
     let mut seen_record = false;
     let mut content = vec![0u8; 65535 + 255];
     loop {
-        let mut header = [0u8; 8];
-        if let Err(e) = reader.read_exact(&mut header).await {
-            return Err(if seen_record {
-                PhpError::BadResponse(format!("truncated FastCGI response: {e}"))
-            } else {
-                PhpError::Unavailable(format!("worker closed connection: {e}"))
-            });
-        }
+        let (kind, len) = read_record(&mut reader, &mut content, seen_record).await?;
         seen_record = true;
-        if header[0] != VERSION {
-            return Err(PhpError::BadResponse("bad FastCGI version".into()));
-        }
-        if u16::from_be_bytes([header[2], header[3]]) != REQUEST_ID {
-            return Err(PhpError::BadResponse(
-                "unexpected FastCGI request id".into(),
-            ));
-        }
-        let len = u16::from_be_bytes([header[4], header[5]]) as usize;
-        let total = len + header[6] as usize;
-        reader
-            .read_exact(&mut content[..total])
-            .await
-            .map_err(|e| PhpError::BadResponse(format!("truncated FastCGI record: {e}")))?;
         let data = &content[..len];
-        match header[1] {
+        match kind {
             STDOUT => {
                 if out.stdout.len() + data.len() > max_stdout {
                     return Err(PhpError::BadResponse(format!(
@@ -308,19 +502,8 @@ pub async fn read_response<R: AsyncRead + Unpin>(
             }
             // PHP may send END_REQUEST right after data, without an empty STDOUT.
             END_REQUEST => {
-                if len != 8 {
-                    return Err(PhpError::BadResponse("bad END_REQUEST length".into()));
-                }
-                return match data[4] {
-                    0 => Ok(out),
-                    1 | 2 => Err(PhpError::Unavailable(format!(
-                        "worker refused request (protocol status {})",
-                        data[4]
-                    ))),
-                    s => Err(PhpError::BadResponse(format!(
-                        "FastCGI protocol status {s}"
-                    ))),
-                };
+                end_status(data)?;
+                return Ok(out);
             }
             kind => {
                 return Err(PhpError::BadResponse(format!(
@@ -333,23 +516,24 @@ pub async fn read_response<R: AsyncRead + Unpin>(
 
 /// Splits CGI output into status, headers and body.
 pub fn parse_cgi_response(stdout: Vec<u8>) -> Result<PhpResponse, PhpError> {
-    let crlf = find(&stdout, b"\r\n\r\n").map(|i| (i, 4));
-    let lf = find(&stdout, b"\n\n").map(|i| (i, 2));
-    let (end, sep) = match (crlf, lf) {
-        (Some(a), Some(b)) => {
-            if a.0 <= b.0 {
-                a
-            } else {
-                b
-            }
-        }
-        (Some(a), None) | (None, Some(a)) => a,
-        (None, None) => return Err(PhpError::BadResponse("missing CGI header end".into())),
-    };
+    let allowed = stdout.len().min(MAX_CGI_HEADER_BYTES);
+    let (end, sep) = find_header_end(&stdout[..allowed]).ok_or_else(|| {
+        PhpError::BadResponse(if stdout.len() >= MAX_CGI_HEADER_BYTES {
+            "CGI headers too large".into()
+        } else {
+            "missing CGI header end".into()
+        })
+    })?;
+    let (status, headers) = parse_head(&stdout[..end])?;
+    let body = Bytes::from(stdout).slice(end + sep..);
+    Ok(PhpResponse { status, headers, body })
+}
+
+fn parse_head(head: &[u8]) -> Result<ResponseHead, PhpError> {
     let mut status = None;
     let mut has_location = false;
     let mut headers = Vec::new();
-    for line in stdout[..end].split(|&b| b == b'\n') {
+    for line in head.split(|&b| b == b'\n') {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         if line.is_empty() {
             continue;
@@ -363,8 +547,14 @@ pub fn parse_cgi_response(stdout: Vec<u8>) -> Result<PhpResponse, PhpError> {
             return Err(PhpError::BadResponse("invalid CGI header name".into()));
         }
         let value = trim(&line[colon + 1..]);
+        if hyper::header::HeaderValue::from_bytes(value).is_err() {
+            return Err(PhpError::BadResponse("invalid CGI header value".into()));
+        }
         let name = String::from_utf8_lossy(name).into_owned();
         if name.eq_ignore_ascii_case("status") {
+            if status.is_some() {
+                return Err(PhpError::BadResponse("duplicate CGI status".into()));
+            }
             status = Some(parse_status(value)?);
             continue;
         }
@@ -374,12 +564,21 @@ pub fn parse_cgi_response(stdout: Vec<u8>) -> Result<PhpResponse, PhpError> {
         headers.push((name, value.to_vec()));
     }
     let status = status.unwrap_or(if has_location { 302 } else { 200 });
-    let body = Bytes::from(stdout).slice(end + sep..);
-    Ok(PhpResponse {
-        status,
-        headers,
-        body,
-    })
+    Ok((status, headers))
+}
+
+/// Search once, ending as soon as either header terminator is seen.
+fn find_header_end(bytes: &[u8]) -> Option<(usize, usize)> {
+    for i in 0..bytes.len() {
+        let rest = &bytes[i..];
+        if rest.starts_with(b"\r\n\r\n") {
+            return Some((i, 4));
+        }
+        if rest.starts_with(b"\n\n") {
+            return Some((i, 2));
+        }
+    }
+    None
 }
 
 fn parse_status(value: &[u8]) -> Result<u16, PhpError> {
@@ -388,7 +587,7 @@ fn parse_status(value: &[u8]) -> Result<u16, PhpError> {
     match code {
         Some(c) if ok_end => {
             let n = (c[0] - b'0') as u16 * 100 + (c[1] - b'0') as u16 * 10 + (c[2] - b'0') as u16;
-            if (100..=999).contains(&n) {
+            if (200..=999).contains(&n) {
                 Ok(n)
             } else {
                 Err(PhpError::BadResponse("invalid CGI status".into()))
@@ -410,10 +609,6 @@ fn trim(mut v: &[u8]) -> &[u8] {
         v = rest;
     }
     v
-}
-
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 #[cfg(test)]
@@ -702,6 +897,9 @@ mod tests {
             b"Status: 99\r\n\r\n",
             b"bad header line\r\n\r\n",
             b"Bad Name: x\r\n\r\n",
+            b"Status: 100\r\n\r\n",
+            b"Status: 201\r\nStatus: 202\r\n\r\n",
+            b"X-A: a\0b\r\n\r\n",
         ] {
             assert!(
                 matches!(
@@ -790,6 +988,159 @@ mod tests {
         };
         let result = send_request(&FastCgiEndpoint::Tcp(port), &request(&[], b""), 10).await;
         assert!(matches!(result, Err(PhpError::Unavailable(_))));
+    }
+
+    async fn next_chunk(body: &mut PhpBody) -> Option<Result<Bytes, PhpError>> {
+        std::future::poll_fn(|cx| body.poll_chunk(cx)).await
+    }
+
+    async fn stream_request(addr: SocketAddr, max: usize, deadline: Instant)
+        -> (Result<PhpStreamResponse, PhpError>, Arc<tokio::sync::Semaphore>) {
+        let permits = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = permits.clone().acquire_owned().await.unwrap();
+        let result = send_request_stream(FastCgiEndpoint::Tcp(addr), request(&[], b""), max, deadline, Arc::new(permit)).await;
+        (result, permits)
+    }
+
+    #[tokio::test]
+    async fn stream_headers_split_and_early_body() {
+        use std::time::Duration;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (release, wait) = oneshot::channel();
+        let worker = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !got.ends_with(&record_header(STDIN, 0)) {
+                let n = sock.read(&mut buf).await.unwrap();
+                assert!(n > 0);
+                got.extend_from_slice(&buf[..n]);
+            }
+            let head = response_wire(&[
+                (STDOUT, b"Status: 201 Created\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\n\r"),
+                (STDOUT, b"\nfirst"),
+            ]);
+            sock.write_all(&head).await.unwrap();
+            // A buffered implementation would deadlock waiting for this release.
+            wait.await.unwrap();
+            sock.write_all(&response_wire(&[(STDOUT, b"second"), end_ok()])).await.unwrap();
+        });
+        let (result, permits) = stream_request(addr, 1024, Instant::now() + Duration::from_secs(5)).await;
+        let mut response = result.ok().expect("headers returned before producer finished");
+        assert_eq!(response.status, 201);
+        assert_eq!(response.headers.len(), 2);
+        assert_eq!(permits.available_permits(), 0);
+        assert_eq!(next_chunk(&mut response.body).await.unwrap().unwrap().as_ref(), b"first");
+        release.send(()).unwrap();
+        assert_eq!(next_chunk(&mut response.body).await.unwrap().unwrap().as_ref(), b"second");
+        worker.await.unwrap();
+        assert!(next_chunk(&mut response.body).await.is_none());
+        assert_eq!(permits.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn stream_late_failure_and_limits() {
+        use std::time::Duration;
+        for (wire, max) in [
+            (response_wire(&[(STDOUT, b"\r\n\r\nfirst")]), 1024),
+            (response_wire(&[(STDOUT, b"\r\n\r\nfirst"), (STDOUT, b"too much"), end_ok()]), 10),
+        ] {
+            let (addr, worker) = fake_server(wire).await;
+            let (result, permits) = stream_request(addr, max, Instant::now() + Duration::from_secs(5)).await;
+            let mut response = result.ok().expect("valid initial header");
+            assert_eq!(next_chunk(&mut response.body).await.unwrap().unwrap().as_ref(), b"first");
+            assert!(matches!(next_chunk(&mut response.body).await, Some(Err(PhpError::BadResponse(_)))));
+            assert!(next_chunk(&mut response.body).await.is_none());
+            assert_eq!(permits.available_permits(), 1);
+            worker.await.unwrap();
+        }
+        let big_header = vec![b'x'; MAX_CGI_HEADER_BYTES + 4];
+        let (addr, _) = fake_server(response_wire(&[(STDOUT, &big_header), end_ok()])).await;
+        let (result, permits) = stream_request(addr, 2 * MAX_CGI_HEADER_BYTES, Instant::now() + Duration::from_secs(5)).await;
+        assert!(matches!(result, Err(PhpError::BadResponse(_))));
+        assert_eq!(permits.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn stream_drop_releases_worker_and_closes_socket() {
+        use std::time::Duration;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let worker = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !got.ends_with(&record_header(STDIN, 0)) {
+                let n = sock.read(&mut buf).await.unwrap();
+                assert!(n > 0);
+                got.extend_from_slice(&buf[..n]);
+            }
+            sock.write_all(&response_wire(&[(STDOUT, b"\r\n\r\nstart")])).await.unwrap();
+            // The producer must close the socket rather than sit waiting for END_REQUEST.
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            assert_eq!(n, 0);
+        });
+        let (result, permits) = stream_request(addr, 1024, Instant::now() + Duration::from_secs(5)).await;
+        let response = result.ok().expect("stream");
+        assert_eq!(permits.available_permits(), 0);
+        drop(response);
+        tokio::time::timeout(Duration::from_secs(2), worker).await.unwrap().unwrap();
+        let permit = tokio::time::timeout(Duration::from_secs(2), permits.acquire()).await.unwrap().unwrap();
+        drop(permit);
+        assert_eq!(permits.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn stream_timeout_after_headers_is_not_clean_eof() {
+        use std::time::Duration;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let worker = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !got.ends_with(&record_header(STDIN, 0)) {
+                let n = sock.read(&mut buf).await.unwrap();
+                assert!(n > 0);
+                got.extend_from_slice(&buf[..n]);
+            }
+            sock.write_all(&response_wire(&[(STDOUT, b"\r\n\r\nfirst")])).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        });
+        let (result, permits) = stream_request(addr, 1024, Instant::now() + Duration::from_millis(500)).await;
+        let mut response = result.ok().expect("stream");
+        assert!(next_chunk(&mut response.body).await.unwrap().is_ok());
+        assert!(matches!(next_chunk(&mut response.body).await, Some(Err(PhpError::Timeout))));
+        assert_eq!(permits.available_permits(), 1);
+        worker.abort();
+    }
+
+    #[tokio::test]
+    async fn stream_channel_backpressure_is_bounded() {
+        use std::time::Duration;
+        let (mut sender, receiver) = tokio::io::duplex(1024);
+        let (head_tx, head_rx) = oneshot::channel();
+        let (tx, mut rx) = mpsc::channel(STREAM_CHUNKS);
+        let producer = tokio::spawn(stream_response(receiver, 512 * 1024, head_tx, tx));
+        let mut writer = tokio::spawn(async move {
+            sender.write_all(&response_wire(&[(STDOUT, b"\r\n\r\n")])).await.unwrap();
+            for _ in 0..6 {
+                sender.write_all(&response_wire(&[(STDOUT, &[b'x'; 16 * 1024])])).await.unwrap();
+            }
+            sender.write_all(&response_wire(&[end_ok()])).await.unwrap();
+        });
+        assert_eq!(head_rx.await.unwrap().0, 200);
+        // With only 2 buffered chunks and a 1 KiB socket, the writer cannot finish yet.
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut writer).await.is_err());
+        assert!(rx.len() <= STREAM_CHUNKS);
+        let mut total = 0;
+        while let Some(chunk) = rx.recv().await {
+            total += chunk.len();
+        }
+        assert_eq!(total, 6 * 16 * 1024);
+        producer.await.unwrap().unwrap();
+        writer.await.unwrap();
     }
 
     #[cfg(unix)]

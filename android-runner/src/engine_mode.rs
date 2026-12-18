@@ -3,7 +3,7 @@
 //!
 //! Kullanım:
 //! libwebserver_runner.so --engine --listen 127.0.0.1:PORT --site HOST_DIR --php-root /site
-//!     --fpm-socket HOST_SOCK [--fpm-log HOST_LOG] [--fpm-pid HOST_PID] [--workers N] [--exit-on-stdin-eof]
+//!     --fpm-socket HOST_SOCK [--fpm-log HOST_LOG] [--fpm-pid HOST_PID] [--workers N] [--threads N] [--verify-opcache] [--exit-on-stdin-eof]
 //!     -- PROOT_KOMUTU... php-fpm84 -F -R -y CONF
 use std::ffi::OsString;
 use std::future::Future;
@@ -13,14 +13,14 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::net::TcpListener;
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::oneshot;
 use web_server_engine::config::{FastCgiEndpoint, Limits, ServerConfig};
 use web_server_engine::http;
-use web_server_engine::php::{FastCgiPool, PhpWorkers};
+use web_server_engine::php::{fastcgi, FastCgiPool, PhpRequest, PhpWorkers};
 use web_server_engine::status::{self, exit, State};
 use web_server_engine::supervisor::{
     bind_exit_code, supervise, BudgetExhausted, RestartPolicy, WorkerSet,
@@ -29,6 +29,9 @@ use web_server_engine::supervisor::{
 /// FPM'in soketi açması için en uzun bekleme (yavaş telefonlarda PRoot açılışı uzun sürebilir).
 const FPM_READY_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_WORKERS: usize = 64;
+const MAX_THREADS: usize = 8;
+// Fixed private runtime path; not under /site and never mapped by the HTTP router.
+const OPCACHE_PROBE: &str = "/tmp/aws-engine/opcache-probe.php";
 
 #[derive(Debug, PartialEq)]
 pub struct Options {
@@ -40,6 +43,8 @@ pub struct Options {
     /// FPM ana sürecinin PID dosyası (host yolu). FPM setsid() yaptığı için kendi oturumunda çalışır.
     pub fpm_pid: Option<PathBuf>,
     pub workers: usize,
+    pub threads: usize,
+    pub verify_opcache: bool,
     pub exit_on_stdin_eof: bool,
     pub command: Vec<OsString>,
 }
@@ -56,6 +61,8 @@ pub fn parse(args: Vec<OsString>) -> io::Result<Options> {
     let mut fpm_log = None;
     let mut fpm_pid = None;
     let mut workers = 4;
+    let mut threads = 2;
+    let mut verify_opcache = false;
     let mut exit_on_stdin_eof = false;
     let mut iter = args.into_iter();
     let mut command = Vec::new();
@@ -67,6 +74,10 @@ pub fn parse(args: Vec<OsString>) -> io::Result<Options> {
         if name == "--" {
             command = iter.collect();
             break;
+        }
+        if name == "--verify-opcache" {
+            verify_opcache = true;
+            continue;
         }
         if name == "--exit-on-stdin-eof" {
             exit_on_stdin_eof = true;
@@ -100,6 +111,13 @@ pub fn parse(args: Vec<OsString>) -> io::Result<Options> {
                     .filter(|n| (1..=MAX_WORKERS).contains(n))
                     .ok_or_else(|| invalid("--workers must be 1..64"))?;
             }
+            "--threads" => {
+                threads = text()?
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=MAX_THREADS).contains(n))
+                    .ok_or_else(|| invalid("--threads must be 1..8"))?;
+            }
             _ => return Err(invalid(format!("unknown option {name}"))),
         }
     }
@@ -123,6 +141,8 @@ pub fn parse(args: Vec<OsString>) -> io::Result<Options> {
         fpm_log,
         fpm_pid,
         workers,
+        threads,
+        verify_opcache,
         exit_on_stdin_eof,
         command,
     })
@@ -132,9 +152,9 @@ pub fn run(args: Vec<OsString>) -> io::Result<ExitCode> {
     let options = parse(args)?;
     // Smoke testi ve Java bu satırı arar.
     eprintln!("AWS_RUST_RUNNER=started");
-    // Tek iş parçacığı tüm istekleri sıraya sokuyordu (sayfa başına onlarca dosya); iki iş parçacığı.
+    // Default remains two threads; an explicit profile can select a bounded count.
     let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(options.threads)
         .enable_all()
         .build()?;
     let exit_on_stdin_eof = options.exit_on_stdin_eof;
@@ -278,6 +298,7 @@ async fn start(options: &Options) -> io::Result<Result<(TcpListener, Fpm, PathBu
         endpoint: FastCgiEndpoint::Unix(options.fpm_socket.clone()),
         pid_file: options.fpm_pid.clone(),
         tail: options.fpm_log.clone().map(LogTail::new),
+        verify_opcache: options.verify_opcache,
     };
     // SIGKILL sonrası kalan eski soket/oturum FPM'in açılmasını engeller.
     fpm.stop(0);
@@ -298,6 +319,7 @@ struct Fpm {
     endpoint: FastCgiEndpoint,
     pid_file: Option<PathBuf>,
     tail: Option<LogTail>,
+    verify_opcache: bool,
 }
 
 impl WorkerSet for Fpm {
@@ -333,6 +355,9 @@ impl WorkerSet for Fpm {
         let spawned = PhpWorkers::spawn(command, self.endpoint.clone(), FPM_READY_TIMEOUT).await;
         self.tick();
         self.workers = Some(spawned?);
+        if self.verify_opcache {
+            verify_opcache(&self.endpoint).await;
+        }
         Ok(())
     }
 
@@ -341,6 +366,38 @@ impl WorkerSet for Fpm {
             tail.forward();
         }
     }
+}
+
+/// Direct socket probe measures the real FastCGI SAPI after each startup, not CLI configuration.
+/// No HTTP route, credentials, site data or PHP errors are exposed; failure is diagnostic only.
+async fn verify_opcache(endpoint: &FastCgiEndpoint) {
+    let started = Instant::now();
+    let request = PhpRequest {
+        method: "GET".into(),
+        request_uri: OPCACHE_PROBE.into(),
+        query: String::new(),
+        script_name: OPCACHE_PROBE.into(),
+        script_filename: OPCACHE_PROBE.into(),
+        document_root: "/tmp/aws-engine".into(),
+        headers: Vec::new(),
+        remote: ([127, 0, 0, 1], 0).into(),
+        local: ([127, 0, 0, 1], 0).into(),
+        body: Default::default(),
+    };
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(3),
+        fastcgi::send_request(endpoint, &request, 1024),
+    )
+    .await;
+    let result = match outcome {
+        Ok(Ok(response)) if response.status == 200 => match response.body.as_ref() {
+            b"active" => "active",
+            b"inactive" => "inactive",
+            _ => "unavailable",
+        },
+        _ => "unavailable",
+    };
+    eprintln!("AWS_RUNTIME_PROBE={result} {}", started.elapsed().as_millis());
 }
 
 /// `enabled` ise stdin kapanınca (uygulama süreci öldü) tamamlanır; değilse hiç tamamlanmaz.
@@ -536,6 +593,9 @@ mod tests {
             "/r/tmp/aws-engine/fpm-error.log",
             "--workers",
             "4",
+            "--threads",
+            "3",
+            "--verify-opcache",
             "--exit-on-stdin-eof",
             "--",
             "proot",
@@ -545,6 +605,8 @@ mod tests {
         .unwrap();
         assert_eq!(options.listen.to_string(), "127.0.0.1:8090");
         assert_eq!(options.workers, 4);
+        assert_eq!(options.threads, 3);
+        assert!(options.verify_opcache);
         assert!(options.exit_on_stdin_eof);
         // "--" sonrası her şey komuttur, seçenek sayılmaz.
         assert_eq!(options.command, args(&["proot", "--workers", "php-fpm84"]));
@@ -565,7 +627,15 @@ mod tests {
         assert!(parse(args(&base)).is_err(), "missing command");
         let mut with_cmd = base.to_vec();
         with_cmd.extend(["--", "fpm"]);
-        assert!(parse(args(&with_cmd)).is_ok());
+        let defaults = parse(args(&with_cmd)).unwrap();
+        assert_eq!(defaults.workers, 4);
+        assert_eq!(defaults.threads, 2);
+        assert!(!defaults.verify_opcache);
+        for count in ["0", "9", "bad"] {
+            let mut threads = with_cmd.clone();
+            threads.splice(0..0, ["--threads", count]);
+            assert!(parse(args(&threads)).is_err(), "invalid thread count");
+        }
         let long = format!("/{}", "x".repeat(110));
         let mut long_sock = with_cmd.clone();
         long_sock[7] = &long;
@@ -662,6 +732,8 @@ mod tests {
                 fpm_log: Some(self.dir.join("fpm.log")),
                 fpm_pid: Some(self.dir.join("fpm.pid")),
                 workers: 2,
+                threads: 2,
+                verify_opcache: false,
                 exit_on_stdin_eof: false,
                 command,
             }

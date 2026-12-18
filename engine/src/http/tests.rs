@@ -1,7 +1,7 @@
 //! Gerçek TCP istemcisiyle uçtan uca testler (sahte PhpBackend + geçici site klasörü).
 use super::*;
 use crate::config::Limits;
-use crate::php::PhpFuture;
+use crate::php::{PhpFuture, PhpResponse};
 use std::fs;
 use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -769,6 +769,9 @@ async fn per_ip_cap_skips_loopback_and_limits_others() {
             ..Tuning::default()
         },
         per_ip: Mutex::new(HashMap::new()),
+        root: s.dir.clone(),
+        php_admission: Arc::new(Semaphore::new(32)),
+        upload_budget: Arc::new(Semaphore::new(128)),
     });
     let ip: IpAddr = "10.0.0.5".parse().unwrap();
     let first = IpSlot::take(&state, ip).unwrap();
@@ -780,4 +783,34 @@ async fn per_ip_cap_skips_loopback_and_limits_others() {
         IpSlot::take(&state, "127.0.0.1".parse().unwrap()),
         Some(None)
     ));
+}
+
+#[tokio::test]
+async fn php_admission_rejects_overload_and_keeps_static_responsive() {
+    let mut s = Server::start("php-admission", |l| l.max_pending_php = 1).await;
+    let addr = s.addr;
+    let slow = tokio::spawn(async move { req(addr, "GET", "/slow.php").await });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let excess = req(addr, "GET", "/save.php").await;
+    assert_eq!(excess.status, 503);
+    assert_eq!(excess.header("retry-after"), Some("1"));
+    assert_eq!(req(addr, "GET", "/style.css").await.status, 200);
+    assert_eq!(slow.await.unwrap().status, 200);
+    assert_eq!(req(addr, "GET", "/save.php").await.status, 200);
+    s.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn static_validators_and_ranges_over_http() {
+    let mut s = Server::start("validators", |_| {}).await;
+    let response = req(s.addr, "GET", "/style.css").await;
+    let etag = response.header("etag").unwrap();
+    let revalidated = raw(s.addr, format!("GET /style.css HTTP/1.1\r\nHost: x\r\nIf-None-Match: {etag}\r\nConnection: close\r\n\r\n").as_bytes()).await;
+    assert_eq!(revalidated.status, 304);
+    assert!(revalidated.body.is_empty());
+    let part = raw(s.addr, b"GET /big.pdf HTTP/1.1\r\nHost: x\r\nRange: bytes=10-19\r\nConnection: close\r\n\r\n").await;
+    assert_eq!(part.status, 206);
+    assert_eq!(part.header("content-range"), Some("bytes 10-19/200000"));
+    assert_eq!(part.body, (10u8..20).collect::<Vec<_>>());
+    s.shutdown().await.unwrap();
 }

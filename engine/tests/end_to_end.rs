@@ -49,7 +49,28 @@ async fn get(addr: std::net::SocketAddr, raw: &str) -> String {
         .await
         .unwrap()
         .unwrap();
-    String::from_utf8_lossy(&out).into_owned()
+    // Decode wire chunk framing while retaining the raw header assertions.
+    let Some(split) = out.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return String::from_utf8_lossy(&out).into_owned();
+    };
+    let head = String::from_utf8_lossy(&out[..split + 4]);
+    if !head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        return String::from_utf8_lossy(&out).into_owned();
+    }
+    let mut body = &out[split + 4..];
+    let mut decoded = Vec::new();
+    loop {
+        let end = body.windows(2).position(|w| w == b"\r\n").expect("chunk header");
+        let length = usize::from_str_radix(std::str::from_utf8(&body[..end]).unwrap(), 16).unwrap();
+        if length == 0 {
+            break;
+        }
+        body = &body[end + 2..];
+        decoded.extend_from_slice(&body[..length]);
+        assert_eq!(&body[length..length + 2], b"\r\n");
+        body = &body[length + 2..];
+    }
+    format!("{head}{}", String::from_utf8_lossy(&decoded))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
