@@ -260,7 +260,9 @@ class Probe:
         write(self.site + "/seed.php", SEED)
         write(self.site + "/rust_probe.php", RUST_FIXTURE)
         write(self.work + "/fpm.conf", FPM_CONFIG.format(socket=self.guest_socket))
-        result = run_as(*self.env, *self.proot, "/usr/bin/php84", "-d", "display_errors=0", "-d",
+        # nativeLibraryDir can contain "==" (e.g. /data/app/~~abc==/...); toybox env
+        # would read such a path as NAME=VALUE. Exec it through sh like production does.
+        result = run_as(*self.env, "/system/bin/sh", "-c", 'exec "$@"', "p1-seed", *self.proot, "/usr/bin/php84", "-d", "display_errors=0", "-d",
                         "session.save_path=/tmp/sessions", "/site/seed.php", self.seed_id)
         require(stdout(result) == "seeded", "Existing PHP CLI runtime did not seed synthetic session")
         run_as("test", "-f", self.session_dir + "/sess_" + self.seed_id)
