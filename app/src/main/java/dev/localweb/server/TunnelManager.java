@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
+import android.net.Network;
 import android.system.Os;
 import android.system.OsConstants;
 import java.io.*;
@@ -13,11 +14,13 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.TimeUnit;
+import java.util.Objects;
 
 /** Supervised, explicitly started named tunnel. Never logs credentials. */
 final class TunnelManager {
     static volatile boolean active, wanted, connected;
+    /** Connector registration and the local application HTTP endpoint are independent checks. */
+    static volatile boolean connectorReady, originReady;
     static volatile String status = "İnternet erişimi kapalı";
     static volatile int retries;
     private static Process process;
@@ -78,15 +81,28 @@ final class TunnelManager {
         if (!configured(c)) { status = "Önce tünel ayarlarını kaydedin"; return; }
         wanted = true;
         active = true;
+        clearHealth();
         retries = 0;
         status = "Tünel başlatılıyor…";
         WORK.execute(() -> supervise(c));
     }
     static synchronized void stop() {
         wanted = false;
-        connected = false;
+        clearHealth();
         status = active ? "Tünel durduruluyor…" : "İnternet erişimi kapalı";
         killGroup();
+    }
+    /** Called before a recoverable local server restart; never discards explicit user intent. */
+    static synchronized void serverUnavailable() {
+        if (!wanted) return;
+        clearHealth();
+        status = "Yerel sunucu yeniden başlatılıyor; tünel bekliyor…";
+        killGroup();
+    }
+    private static void clearHealth() {
+        connected = false;
+        connectorReady = false;
+        originReady = false;
     }
     private static synchronized void killGroup() {
         if (group > 1) {
@@ -94,14 +110,38 @@ final class TunnelManager {
             group = 0;
         }
     }
-    private static boolean shouldRun() { return wanted && WebService.ready && WebService.port == WebService.tunnelPort; }
+    private static boolean shouldRun() { return wanted && WebService.active; }
+    private static boolean originServing() { return WebService.ready && WebService.port == WebService.tunnelPort; }
     private static void supervise(Context c) {
+        boolean checked = false;
+        int delay = 1;
         try {
             while (shouldRun()) {
+                if (!originServing()) {
+                    clearHealth();
+                    status = WebService.ready
+                            ? "Tünel için yerel port " + WebService.tunnelPort + " gerekli (Stable çalışıyorsa durdurun)"
+                            : "Yerel sunucu bekleniyor…";
+                    Thread.sleep(750);
+                    continue;
+                }
+                NetworkState network = networkState(c);
+                if (!network.available()) {
+                    clearHealth();
+                    status = "Etkin ağ veya DNS bekleniyor…";
+                    Thread.sleep(1500);
+                    continue;
+                }
+                boolean transition = false;
                 try {
-                    TunnelCheck.run(c); // Install/update the bundled executable and test it offline.
-                    if (!shouldRun()) break;
-                    runOnce(c);
+                    if (!checked) {
+                        TunnelCheck.run(c); // Install/update the bundled executable and test it offline.
+                        checked = true;
+                    }
+                    if (!shouldRun() || !originServing()) continue;
+                    transition = runOnce(c, network);
+                    if (transition) delay = 1;
+                    else if (connectorReady) delay = 1;
                 } catch (Exception e) {
                     if (shouldRun()) {
                         status = "No active DNS".equals(e.getMessage()) ? "Telefonda etkin bir DNS sunucusu bulunamadı."
@@ -113,15 +153,17 @@ final class TunnelManager {
                         killGroup();
                         if (process != null && process.isAlive()) process.destroyForcibly();
                         process = null;
+                        clearHealth();
                     }
-                    connected = false;
                 }
-                if (!shouldRun() || !settings(c).getBoolean("reconnect", true)) break;
+                if (!shouldRun()) break;
+                if (!settings(c).getBoolean("reconnect", true)) break;
                 retries++;
                 status = "Yeniden bağlanılıyor (" + retries + ")… " + status;
                 Diagnostics.add(status);
-                long delay = Math.min(30, 1L << Math.min(5, retries));
-                for (int i = 0; i < delay * 4 && shouldRun(); i++) Thread.sleep(250);
+                long wait = transition ? 1 : Math.min(30, delay * 2);
+                delay = (int) wait;
+                for (int i = 0; i < wait * 4 && shouldRun(); i++) Thread.sleep(250);
             }
         } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         finally {
@@ -129,26 +171,39 @@ final class TunnelManager {
                 killGroup();
                 if (process != null && process.isAlive()) process.destroyForcibly();
                 process = null;
-                boolean stopped = !wanted || !WebService.ready;
+                boolean stopped = !wanted || !WebService.active;
                 wanted = false;
-                connected = false;
+                clearHealth();
                 active = false;
                 if (stopped) status = "İnternet erişimi kapalı";
             }
         }
     }
-    private static void runOnce(Context c) throws Exception {
+
+    /** The PRoot DNS file is pinned at launch; restart if the default network or DNS addresses change. */
+    private static final class NetworkState {
+        final Network network;
+        final List<InetAddress> dns;
+        NetworkState(Network network, List<InetAddress> dns) { this.network = network; this.dns = dns; }
+        boolean available() { return network != null && !dns.isEmpty(); }
+        boolean same(NetworkState other) { return Objects.equals(network, other.network) && dns.equals(other.dns); }
+    }
+    private static NetworkState networkState(Context c) {
+        ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
+        Network network = cm.getActiveNetwork();
+        LinkProperties lp = network == null ? null : cm.getLinkProperties(network);
+        return new NetworkState(network, lp == null ? java.util.Collections.emptyList() : new ArrayList<>(lp.getDnsServers()));
+    }
+    private static boolean runOnce(Context c, NetworkState network) throws Exception {
         File root = RuntimeFiles.runtime(c);
         String libs = c.getApplicationInfo().nativeLibraryDir;
         int metrics;
         try (ServerSocket probe = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) { metrics = probe.getLocalPort(); }
         // Docker's original resolver may point to a container-only DNS server.
         File resolv = new File(c.getNoBackupFilesDir(), "tunnel-resolv.conf");
-        ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
-        LinkProperties lp = cm.getLinkProperties(cm.getActiveNetwork());
-        if (lp == null || lp.getDnsServers().isEmpty()) throw new IOException("No active DNS");
+        if (!network.available()) throw new IOException("No active DNS");
         try (PrintWriter out = new PrintWriter(resolv)) {
-            for (InetAddress dns : lp.getDnsServers()) out.println("nameserver " + dns.getHostAddress());
+            for (InetAddress dns : network.dns) out.println("nameserver " + dns.getHostAddress());
             if (out.checkError()) throw new IOException("DNS file write failed");
         }
         List<String> command = new ArrayList<>(Arrays.asList("/system/bin/toybox", "setsid", "/system/bin/sh", "-c",
@@ -165,7 +220,7 @@ final class TunnelManager {
         builder.environment().put("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt");
         final Process launched;
         synchronized (TunnelManager.class) {
-            if (!shouldRun()) return;
+            if (!shouldRun() || !originServing()) return true;
             launched = process = builder.start();
         }
         AtomicReference<String> failure = new AtomicReference<>();
@@ -177,7 +232,7 @@ final class TunnelManager {
                         synchronized (TunnelManager.class) {
                             if (process != launched) continue;
                             group = Integer.parseInt(line.substring("AWS_TUNNEL_GROUP=".length()));
-                            if (!shouldRun()) killGroup();
+                            if (!shouldRun() || !originServing()) killGroup();
                         }
                     } else if (line.contains("Registered tunnel connection")) {
                         failure.set(null);
@@ -193,17 +248,46 @@ final class TunnelManager {
         output.setDaemon(true);
         output.start();
         long offlineSince = android.os.SystemClock.elapsedRealtime();
-        while (shouldRun() && launched.isAlive()) {
-            boolean online = ready(metrics);
-            if (online) offlineSince = android.os.SystemClock.elapsedRealtime();
-            if (connected != online) Diagnostics.add(online ? "Tünel hazır" : "Tünel bağlantısı kesildi");
-            connected = online;
-            status = online ? "Tünel bağlı" : failure.get() != null ? failure.get() : "Cloudflare bağlantısı bekleniyor…";
+        while (shouldRun() && originServing() && launched.isAlive()) {
+            if (!network.same(networkState(c))) {
+                status = "Etkin ağ veya DNS değişti; tünel yeniden bağlanacak";
+                Diagnostics.add(status);
+                return true;
+            }
+            boolean online = ready(metrics, "/ready", false);
+            boolean local = !WebService.degraded && ready(WebService.port, "/_android_server_check", true);
+            synchronized (TunnelManager.class) {
+                if (!shouldRun() || !originServing()) return true;
+                if (online) offlineSince = android.os.SystemClock.elapsedRealtime();
+                if (connectorReady != online) Diagnostics.add(online ? "Cloudflare bağlayıcısı hazır" : "Cloudflare bağlantısı kesildi");
+                if (originReady != local) {
+                    Diagnostics.add(local ? "Yerel HTTP kontrolü başarılı" : "Yerel HTTP/PHP kontrolü başarısız");
+                    if (local) {
+                        String previous = failure.get();
+                        if (previous != null && previous.startsWith("Cloudflare yerel HTTP"))
+                            failure.compareAndSet(previous, null);
+                    }
+                }
+                connectorReady = online;
+                originReady = local;
+                connected = online && local;
+                String detail = failure.get();
+                status = online
+                        ? local ? "Cloudflare bağlı · Yerel HTTP hazır · Genel adres doğrulanmadı"
+                        : "Cloudflare bağlı · Yerel HTTP/PHP yanıt vermiyor"
+                        : detail != null ? detail : "Cloudflare bağlantısı bekleniyor…";
+                if (online && detail != null && detail.startsWith("Cloudflare yerel HTTP"))
+                    status += " · " + detail;
+            }
             if (!online && android.os.SystemClock.elapsedRealtime() - offlineSince > 90000) {
                 status = failure.get() != null ? failure.get() : "Tünel bağlantısı zaman aşımı";
                 break;
             }
             Thread.sleep(1500);
+        }
+        if (shouldRun() && !originServing()) {
+            status = "Yerel sunucu bekleniyor…";
+            return true;
         }
         if (shouldRun() && !launched.isAlive()) {
             output.join(500);
@@ -211,13 +295,19 @@ final class TunnelManager {
             status = (detail == null ? "Tünel işlemi kapandı" : detail) + " (kod " + launched.exitValue() + ")";
             Diagnostics.add(status);
         }
+        return false;
     }
-    private static String failureReason(String line) {
+    static String failureReason(String line) {
         String lower = line.toLowerCase(Locale.ROOT);
         if (lower.contains("invalid tunnel token") || lower.contains("token is not valid")
                 || lower.contains("invalid token") || lower.contains("failed to parse token")
                 || lower.contains("tunnel credentials") || lower.contains("unauthorized"))
             return "Cloudflare tünel anahtarını kabul etmedi.";
+        if (lower.contains("origin service") && (lower.contains("timeout") || lower.contains("deadline")))
+            return "Cloudflare yerel HTTP sunucusu zaman aşımına uğradı.";
+        if (lower.contains("unable to reach the origin service") || lower.contains("origin service") && lower.contains("connection refused")
+                || lower.contains("dial tcp 127.0.0.1:") && lower.contains("connection refused"))
+            return "Cloudflare yerel HTTP sunucusuna ulaşamadı (port/hedef kontrol edilmeli).";
         if (lower.contains("no such host") || lower.contains("could not resolve")
                 || lower.contains("lookup ") && (lower.contains("failed") || lower.contains("timeout")))
             return "Telefon Cloudflare adresini DNS üzerinden çözemedi.";
@@ -231,14 +321,17 @@ final class TunnelManager {
         return null;
     }
 
-    private static boolean ready(int port) {
+    private static boolean ready(int port, String path, boolean verifyOrigin) {
         HttpURLConnection request = null;
         try {
-            request = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/ready").openConnection(java.net.Proxy.NO_PROXY);
+            request = (HttpURLConnection) new URL("http://127.0.0.1:" + port + path).openConnection(java.net.Proxy.NO_PROXY);
             request.setConnectTimeout(1000);
             request.setReadTimeout(1000);
             request.setInstanceFollowRedirects(false);
-            return request.getResponseCode() == 200;
+            request.setUseCaches(false);
+            request.setRequestProperty("Connection", "close");
+            return request.getResponseCode() == 200
+                    && (!verifyOrigin || "1".equals(request.getHeaderField("X-Android-Web-Server")));
         } catch (IOException ignored) { return false; }
         finally { if (request != null) request.disconnect(); }
     }

@@ -23,6 +23,7 @@ public final class BootReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) return;
         if (!enabled(context) || WebService.active) return;
+        Diagnostics.init(context);
         if (!RuntimeFiles.site(context).isDirectory()) {
             Diagnostics.add("Açılışta başlatma atlandı: site yok");
             return;

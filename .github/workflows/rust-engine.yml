@@ -243,6 +243,16 @@ jobs:
           install -D -m 755 target/x86_64-linux-android/release/p1-fastcgi-probe app/src/main/jniLibs/x86_64/libp1_fastcgi_probe.so
           echo "P1_ANDROID_PROBE=1" >> "$GITHUB_ENV"
       - run: VERSION_CODE=3 gradle assembleDebug
+      - name: Test tunnel recovery intent and diagnostic filtering
+        run: |
+          set -euo pipefail
+          compiled="$(find app/build/intermediates/javac/debug -path '*/dev/localweb/server/TunnelManager.class' -print -quit)"
+          test -n "$compiled"
+          classes="${compiled%/dev/localweb/server/TunnelManager.class}"
+          cp="$ANDROID_HOME/platforms/android-35/android.jar:$classes"
+          mkdir -p "$RUNNER_TEMP/reliability-test"
+          javac -cp "$cp" -d "$RUNNER_TEMP/reliability-test" app/src/test/java/dev/localweb/server/TunnelManagerSmoke.java
+          java -cp "$RUNNER_TEMP/reliability-test:$cp" dev.localweb.server.TunnelManagerSmoke
       - name: Verify both runners are packaged
         run: |
           apk=app/build/outputs/apk/debug/app-debug.apk

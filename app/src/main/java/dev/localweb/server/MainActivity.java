@@ -91,6 +91,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        Diagnostics.init(this);
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         int inset = (int)(24 * getResources().getDisplayMetrics().density);
@@ -162,6 +163,14 @@ public final class MainActivity extends Activity {
             if (on) Toast.makeText(this, "Yalnız yerel sunucu başlar; İnternet tüneli otomatik açılmaz.", Toast.LENGTH_LONG).show();
         });
         pages[0].addView(boot);
+        CheckBox wake = new CheckBox(this);
+        wake.setText("Sunucu açıkken işlemciyi uyanık tut");
+        wake.setChecked(WebService.keepCpuAwake(this));
+        wake.setOnCheckedChangeListener((view, on) -> {
+            WebService.setKeepCpuAwake(this, on);
+            if (on) Toast.makeText(this, "Ekran kapalıyken sunucu çalışmaya devam edebilir; pil tüketimi artabilir.", Toast.LENGTH_LONG).show();
+        });
+        pages[0].addView(wake);
         add(pages[2], "Site klasörünü seç", view -> showSiteLocation());
         ftpSite = add(pages[2], "FTP’den site al", view -> {
             if (FtpScreen.operationActive()) {
@@ -196,6 +205,12 @@ public final class MainActivity extends Activity {
             String result = TunnelCheck.run(this);
             WebService.status = result;
             Diagnostics.add(result);
+        }));
+        add(pages[1], "HTTPS erişimini test et", view -> runTask("HTTPS erişimi test ediliyor…", () -> {
+            ConnectionCheck.publicCheck(this);
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) showDiagnostics();
+            });
         }));
         add(pages[1], "Cloudflare paneli", view -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://one.dash.cloudflare.com/"))));
         try {
@@ -261,7 +276,7 @@ public final class MainActivity extends Activity {
         PowerManager power = getSystemService(PowerManager.class);
         boolean exempt = power.isIgnoringBatteryOptimizations(getPackageName());
         String state = exempt ? "Android pil optimizasyonu: muaf." : "Android pil optimizasyonu: uygulanıyor.";
-        String guidance = "\n\nVivo / OriginOS: Ayarlar → Pil → Arka plan güç tüketimi yönetimi. Rust Web Server Advanced için arka planda çalışmaya izin ver. Bu üretici ayarı yukarıdaki Android durumunda görünmeyebilir."
+        String guidance = "\n\nVivo / OriginOS: Ayarlar → Pil → Arka plan güç tüketimi yönetimi. Rust Web Server Advanced için arka planda çalışmaya izin ver. Bu üretici ayarı yukarıdaki Android durumunda görünmeyebilir. Pil tasarrufunu kapatın; son uygulamalar ekranında uygulamayı kilitleyin. İsteğe bağlı işlemciyi uyanık tutma ayarı pil tüketimini artırabilir ve üreticinin süreç sonlandırmasını engelleme garantisi vermez."
                 + "\n\n\"Telefon açılınca sunucuyu başlat\" seçiliyse bazı üreticilerde ayrıca \"Otomatik başlatma\" izni gerekir. PHP takılırsa sunucu kendini kısa sürede yeniden başlatır; Durdur'a bastığınızda yeniden başlamaz.";
         new AlertDialog.Builder(this).setTitle("Arka planda çalışma").setMessage(state + guidance)
                 .setNeutralButton("Uygulama ayarları", (dialog, which) -> startActivity(

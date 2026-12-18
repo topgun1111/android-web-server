@@ -31,7 +31,7 @@ final class ConnectionCheck {
             Diagnostics.add("Bağlantı testi TCP başarısız · " + elapsed(start) + " ms · " + error.getClass().getSimpleName());
             return;
         }
-        get(port, "/_android_server_check", "PHP");
+        get(port, "/_android_server_check", "Yerel HTTP");
         String path = new java.io.File(RuntimeFiles.site(context), "portal.php").isFile() ? "/portal.php" : "/";
         get(port, path, "Site " + path);
     }
@@ -66,6 +66,44 @@ final class ConnectionCheck {
         } catch (IOException error) {
             Diagnostics.add("Bağlantı testi " + label + " başarısız · " + elapsed(start)
                     + " ms · " + error.getClass().getSimpleName());
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    // User-triggered, credential-free probe. Never follow an Access/login redirect.
+    static void publicCheck(Context context) {
+        String address = TunnelManager.address(context);
+        if (address.isEmpty()) {
+            Diagnostics.add("HTTPS testi: adres tanımlanmamış");
+            return;
+        }
+        HttpURLConnection connection = null;
+        long start = SystemClock.elapsedRealtime();
+        try {
+            java.net.URI base = new java.net.URI(address);
+            if (!"https".equalsIgnoreCase(base.getScheme()) || base.getHost() == null
+                    || base.getUserInfo() != null || base.getPort() != -1) {
+                Diagnostics.add("HTTPS testi: geçersiz adres");
+                return;
+            }
+            connection = (HttpURLConnection) base.resolve("/_android_server_check").toURL().openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(TIMEOUT);
+            connection.setReadTimeout(TIMEOUT);
+            connection.setUseCaches(false);
+            connection.setRequestMethod("GET");
+            connection.setRequestProperty("Cache-Control", "no-cache");
+            connection.setRequestProperty("Connection", "close");
+            int code = connection.getResponseCode();
+            String result = code >= 200 && code < 300 && "1".equals(connection.getHeaderField("X-Android-Web-Server"))
+                    ? "uygulama sunucusu erişilebilir (PHP ayrıca test edilmeli)"
+                    : code >= 300 && code < 400 || code == 401 || code == 403
+                    ? "erişim koruması veya yönlendirme; sunucu doğrulanamadı"
+                    : code >= 500 ? "ağ geçidi/sunucu hatası" : "sunucu kimliği doğrulanamadı";
+            Diagnostics.add("HTTPS testi HTTP " + code + " · " + result + " · " + elapsed(start) + " ms");
+        } catch (Exception error) {
+            Diagnostics.add("HTTPS testi başarısız · " + error.getClass().getSimpleName());
         } finally {
             if (connection != null) connection.disconnect();
         }

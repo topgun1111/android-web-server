@@ -3,6 +3,8 @@ package dev.localweb.server;
 import android.app.*;
 import android.content.Intent;
 import android.os.IBinder;
+import android.os.PowerManager;
+import android.content.Context;
 import java.io.*;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -24,6 +26,43 @@ public final class WebService extends Service {
     static volatile boolean ready;
     static volatile boolean active;
     static volatile String status = "Sunucu kapalı";
+    private static volatile WebService running;
+    private PowerManager.WakeLock cpuWakeLock;
+
+    static boolean keepCpuAwake(Context c) {
+        return c.getSharedPreferences("server", MODE_PRIVATE).getBoolean("keepCpuAwake", false);
+    }
+
+    static void setKeepCpuAwake(Context c, boolean enabled) {
+        c.getSharedPreferences("server", MODE_PRIVATE).edit().putBoolean("keepCpuAwake", enabled).apply();
+        WebService service = running;
+        if (service != null) service.updateCpuWakeLock();
+    }
+
+    private synchronized void updateCpuWakeLock() {
+        if (!cancelled && active && keepCpuAwake(this)) {
+            if (cpuWakeLock != null && cpuWakeLock.isHeld()) return;
+            try {
+                PowerManager power = getSystemService(PowerManager.class);
+                cpuWakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RustWebServer:LocalHost");
+                cpuWakeLock.setReferenceCounted(false);
+                cpuWakeLock.acquire();
+                Diagnostics.add("CPU uyanık tutma etkin");
+            } catch (RuntimeException unavailable) {
+                cpuWakeLock = null;
+                Diagnostics.add("CPU uyanık tutma etkinleştirilemedi");
+            }
+        } else releaseCpuWakeLock();
+    }
+
+    private synchronized void releaseCpuWakeLock() {
+        if (cpuWakeLock == null) return;
+        if (cpuWakeLock.isHeld()) {
+            cpuWakeLock.release();
+            Diagnostics.add("CPU uyanık tutma kapalı");
+        }
+        cpuWakeLock = null;
+    }
     private static final java.util.concurrent.ExecutorService WORK = java.util.concurrent.Executors.newSingleThreadExecutor();
     /** PRoot içindeki motor klasörü (fpm.conf, soket, günlük). */
     private static final String ENGINE_DIR = "tmp/aws-engine";
@@ -44,8 +83,10 @@ public final class WebService extends Service {
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public synchronized int onStartCommand(Intent intent, int flags, int id) {
+        Diagnostics.init(this);
         if (active) return START_NOT_STICKY;
         active = true;
+        running = this;
         port = 0;
         status = "PHP hazırlanıyor…";
         Diagnostics.add("Sunucuyu başlatma isteği");
@@ -55,6 +96,7 @@ public final class WebService extends Service {
         startForeground(1, new Notification.Builder(this, "server").setContentTitle(getString(R.string.app_name))
                 .setContentText("PHP hazırlanıyor…").setSmallIcon(android.R.drawable.stat_notify_sync)
                 .setContentIntent(open).setOngoing(true).build());
+        updateCpuWakeLock();
         WORK.execute(() -> runServer(id));
         // NOT_STICKY: Android süreci öldürürse kullanıcının haberi olmadan yeniden başlatılmaz.
         return START_NOT_STICKY;
@@ -96,11 +138,13 @@ public final class WebService extends Service {
                     }
                 } finally {
                     // Her denemeden sonra (yeniden denemeden önce de) grup ve FPM temizlenir.
-                    TunnelManager.stop();
-                    synchronized (this) { stopGroup(); }
                     ready = false;
                     degraded = false;
                     port = 0;
+                    // Keep the user's explicit tunnel request through a recoverable engine restart.
+                    if (cancelled) TunnelManager.stop();
+                    else TunnelManager.serverUnavailable();
+                    synchronized (this) { stopGroup(); }
                 }
                 if (cancelled || !engine || !retryable(exitCode)) break;
                 long now = android.os.SystemClock.elapsedRealtime();
@@ -132,6 +176,7 @@ public final class WebService extends Service {
             port = 0;
             if (cancelled) status = "Sunucu kapalı";
             active = false;
+            releaseCpuWakeLock();
             if (!cancelled) stopSelf(id);
         }
     }
@@ -353,6 +398,8 @@ public final class WebService extends Service {
     @Override public synchronized void onDestroy() {
         // Durdur: yeniden deneme döngüsü bunu görür ve bir daha başlatmaz.
         cancelled = true;
+        if (running == this) running = null;
+        releaseCpuWakeLock();
         TunnelManager.stop();
         Diagnostics.add("Sunucu hizmeti durdu");
         ready = false;

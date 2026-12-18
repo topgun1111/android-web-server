@@ -258,7 +258,7 @@ else:
 assert "Bağlantı testi TCP 127.0.0.1:8090" in report
 assert "Rust HTTP motoru + PHP-FPM başlatılıyor" in report, "Rust engine mode was not used"
 assert "eski PHP sunucusu kullanılıyor" not in report, "Server fell back to legacy php -S"
-assert "Bağlantı testi PHP HTTP 200" in report and "uygulama sunucusu" in report
+assert "Bağlantı testi Yerel HTTP HTTP 200" in report and "uygulama sunucusu" in report
 assert "Bağlantı testi Site /portal.php HTTP 200" in report
 assert "POST portal HTTP 302" in report and "POST portal HTTP 401" in report, "Missing portal diagnostics"
 assert "fixture-only" not in report, "Submitted password leaked"
@@ -403,3 +403,41 @@ if any(t.casefold() == "durdur" for t in ui_texts()):
 tap(BOOT_LABEL)
 assert not boot_checked(), "Boot setting could not be turned off again"
 print("P2.3 recovery, manual stop and boot setting checks passed")
+
+# CPU wake lock is opt-in, stays off after a manual stop, and persists its preference.
+WAKE_LABEL = "Sunucu açıkken işlemciyi uyanık tut"
+def wake_checked():
+    node = next((n for n in screen().iter("node") if n.get("text") == WAKE_LABEL), None)
+    assert node is not None, "Wake-lock setting is missing"
+    return node.get("checked") == "true"
+width, height = map(int, re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))[-1])
+if WAKE_LABEL not in ui_texts():
+    adb("shell", "input", "swipe", str(width//2), str(height*4//5), str(width//2), str(height*2//5), "350")
+assert not wake_checked(), "Wake lock must default to off"
+tap(WAKE_LABEL)
+assert wake_checked()
+adb("shell", "input", "swipe", str(width//2), str(height*2//5), str(width//2), str(height*4//5), "350")
+start_site()
+def wake_held():
+    return any("PARTIAL_WAKE_LOCK" in line and "RustWebServer:LocalHost" in line
+               for line in adb("shell", "dumpsys", "power").splitlines())
+assert wake_held(), "Wake lock was not acquired"
+stop_site()
+assert not wake_held(), "Wake lock was not released on stop"
+time.sleep(1)
+journal = adb("shell", "run-as", PACKAGE, "cat", "no_backup/diagnostics-recent.log")
+assert "CPU uyanık tutma etkin" in journal and "CPU uyanık tutma kapalı" in journal
+assert "fixture-only" not in journal
+adb("shell", "am", "force-stop", PACKAGE)
+open_app(PACKAGE)
+tap("Tanılama")
+for _ in range(8):
+    report = next((n.get("text", "") for n in screen().iter("node") if "Son olaylar" in n.get("text", "")), "")
+    if "CPU uyanık tutma kapalı" in report:
+        break
+    tap("Yenile")
+else:
+    raise AssertionError("Persisted diagnostics were not available after relaunch")
+tap("Kapat")
+print("Persistent diagnostics recovered after process restart")
+print("Optional wake lock acquired during serving and released on stop")
