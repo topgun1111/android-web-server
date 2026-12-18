@@ -32,6 +32,8 @@ pub struct Options {
     pub php_root: String,
     pub fpm_socket: PathBuf,
     pub fpm_log: Option<PathBuf>,
+    /// FPM ana sürecinin PID dosyası (host yolu). FPM setsid() yaptığı için kendi oturumunda çalışır.
+    pub fpm_pid: Option<PathBuf>,
     pub workers: usize,
     pub exit_on_stdin_eof: bool,
     pub command: Vec<OsString>,
@@ -47,6 +49,7 @@ pub fn parse(args: Vec<OsString>) -> io::Result<Options> {
     let mut php_root = None;
     let mut fpm_socket = None;
     let mut fpm_log = None;
+    let mut fpm_pid = None;
     let mut workers = 4;
     let mut exit_on_stdin_eof = false;
     let mut iter = args.into_iter();
@@ -84,6 +87,7 @@ pub fn parse(args: Vec<OsString>) -> io::Result<Options> {
             "--php-root" => php_root = Some(text()?),
             "--fpm-socket" => fpm_socket = Some(PathBuf::from(value)),
             "--fpm-log" => fpm_log = Some(PathBuf::from(value)),
+            "--fpm-pid" => fpm_pid = Some(PathBuf::from(value)),
             "--workers" => {
                 workers = text()?
                     .parse()
@@ -112,6 +116,7 @@ pub fn parse(args: Vec<OsString>) -> io::Result<Options> {
         php_root: php_root.ok_or_else(|| invalid("missing --php-root"))?,
         fpm_socket,
         fpm_log,
+        fpm_pid,
         workers,
         exit_on_stdin_eof,
         command,
@@ -147,6 +152,7 @@ async fn serve(options: Options) -> io::Result<ExitCode> {
     }
     // SIGKILL sonrası kalan eski soket FPM'in bind etmesini engeller.
     let _ = std::fs::remove_file(&options.fpm_socket);
+    kill_fpm_session(options.fpm_pid.as_deref());
 
     let mut command = Command::new(&options.command[0]);
     command.args(&options.command[1..]);
@@ -173,6 +179,7 @@ async fn serve(options: Options) -> io::Result<ExitCode> {
         Ok(listener) => listener,
         Err(error) => {
             let _ = workers.stop();
+            kill_fpm_session(options.fpm_pid.as_deref());
             return Err(io::Error::new(
                 error.kind(),
                 format!("cannot listen on {}: {error}", options.listen),
@@ -221,6 +228,7 @@ async fn serve(options: Options) -> io::Result<ExitCode> {
         let _ = tokio::time::timeout(Duration::from_secs(12), &mut server).await;
     }
     let _ = workers.stop();
+    kill_fpm_session(options.fpm_pid.as_deref());
     if let Some(tail) = tail.as_mut() {
         tail.forward();
     }
@@ -333,6 +341,35 @@ impl LogTail {
             }
         }
     }
+}
+
+/// php-fpm başlarken setsid() çağırır; bu yüzden bizim süreç grubumuzda kalmaz ve
+/// grup öldürmesiyle durmaz. PID dosyasındaki süreç gerçekten php-fpm ise tüm oturum grubunu öldürür.
+pub fn kill_fpm_session(pid_file: Option<&std::path::Path>) {
+    let Some(path) = pid_file else { return };
+    let Some(pid) = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+        .filter(|pid| *pid > 1)
+    else {
+        let _ = std::fs::remove_file(path);
+        return;
+    };
+    if is_php_fpm(pid) {
+        // SAFETY: plain libc calls; ESRCH/EPERM ignored.
+        unsafe {
+            kill(-pid, 9);
+            kill(pid, 9);
+        }
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+/// PID yeniden kullanılmış olabilir: yalnızca komut satırı php-fpm olan süreci hedefle.
+fn is_php_fpm(pid: i32) -> bool {
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .map(|cmdline| cmdline.windows(7).any(|w| w == b"php-fpm"))
+        .unwrap_or(false)
 }
 
 extern "C" {
@@ -460,6 +497,19 @@ mod tests {
         workers.splice(0..0, ["--workers", "0"]);
         assert!(parse(args(&workers)).is_err());
         assert!(parse(args(&["--bogus", "1", "--", "x"])).is_err());
+    }
+
+    #[test]
+    fn kill_fpm_session_ignores_missing_and_foreign_pids() {
+        let dir = std::env::temp_dir().join(format!("fpm-pid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("fpm.pid");
+        kill_fpm_session(Some(&file));
+        // Kendi PID'imiz php-fpm değil: öldürülmemeli, dosya silinmeli.
+        std::fs::write(&file, std::process::id().to_string()).unwrap();
+        kill_fpm_session(Some(&file));
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -67,10 +67,12 @@ public final class WebService extends Service {
             List<String> command = new ArrayList<>();
             if (engine) {
                 // Rust dinler ve statik dosyaları verir; PHP sayfaları PRoot içindeki php-fpm84'e gider.
+                killFpm(engineDir);
                 writeFpmConfig(engineDir);
                 command.addAll(Arrays.asList(libs + "/libwebserver_runner.so", "--engine",
                         "--listen", "127.0.0.1:" + port, "--site", site.getPath(), "--php-root", "/site",
                         "--fpm-socket", socket.getPath(), "--fpm-log", new File(engineDir, "fpm-error.log").getPath(),
+                        "--fpm-pid", new File(engineDir, "fpm.pid").getPath(),
                         "--workers", String.valueOf(FPM_WORKERS), "--exit-on-stdin-eof", "--"));
                 command.addAll(proot);
                 command.addAll(Arrays.asList("/usr/sbin/php-fpm84", "-F", "-R", "-y", "/" + ENGINE_DIR + "/fpm.conf"));
@@ -171,6 +173,8 @@ public final class WebService extends Service {
                 + "daemonize = no\n"
                 // PRoot içinde /proc/self/fd/2 yeniden açılamıyor; günlük dosyaya yazılır.
                 + "error_log = " + guest + "/fpm-error.log\n"
+                // FPM setsid() yapar; durdururken bu PID ile oturum grubu ayrıca öldürülür.
+                + "pid = " + guest + "/fpm.pid\n"
                 + "[www]\n"
                 // -0 ile sahte root; gerçek Android root değil.
                 + "user = root\n"
@@ -194,6 +198,26 @@ public final class WebService extends Service {
         }
         java.nio.file.Files.move(pending.toPath(), new File(dir, "fpm.conf").toPath(),
                 java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    /** fpm.pid içindeki süreç gerçekten php-fpm ise tüm oturum grubunu öldürür (PID yeniden kullanımına karşı kontrol). */
+    static void killFpm(File engineDir) {
+        File pidFile = new File(engineDir, "fpm.pid");
+        try {
+            String text = new String(java.nio.file.Files.readAllBytes(pidFile.toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8).trim();
+            int pid = Integer.parseInt(text);
+            if (pid <= 1) return;
+            byte[] cmdline = java.nio.file.Files.readAllBytes(new File("/proc/" + pid + "/cmdline").toPath());
+            if (!new String(cmdline, java.nio.charset.StandardCharsets.ISO_8859_1).contains("php-fpm")) return;
+            try { android.system.Os.kill(-pid, android.system.OsConstants.SIGKILL); } catch (android.system.ErrnoException ignored) {}
+            try { android.system.Os.kill(pid, android.system.OsConstants.SIGKILL); } catch (android.system.ErrnoException ignored) {}
+            Diagnostics.add("PHP-FPM durduruldu");
+        } catch (IOException | NumberFormatException ignored) {
+            // Dosya yok / okunamadı: durdurulacak FPM yok.
+        } finally {
+            pidFile.delete();
+        }
     }
 
     private static int choosePort() throws IOException {
@@ -222,6 +246,8 @@ public final class WebService extends Service {
     }
 
     private void stopGroup() {
+        // Önce PHP-FPM: kendi oturumunda çalıştığı için grup öldürmesine dahil değil.
+        if (engine) killFpm(new File(RuntimeFiles.runtime(this), ENGINE_DIR));
         if (serverGroup <= 1) return;
         int group = serverGroup;
         serverGroup = 0;
