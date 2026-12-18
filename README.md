@@ -10,7 +10,7 @@ Site dosyaları uygulamanın özel alanında kalır. Yeniden içe aktarım mevcu
 
 Kararlı sürümler aynı Android anahtarıyla imzalanır. Güncelleyici kaynak APK eşleştiğinde önce kısmi paketi kullanır. Aksi halde tam APK’yi indirir. Her iki yol da hedef APK’nin SHA-256 değerini doğrular ve Android yükleyicisini açar.
 
-Kısmi paket biçimi (AWS1) eski sürümlerle uyumludur. CI yeniden oluşturulan APK'yi orijinaliyle bayt düzeyinde karşılaştırır; %15'ten az tasarruf varsa yalnız tam APK yayımlanır. PHP rootfs arşivinde dosya sırası ve zaman damgaları deterministik hale getirilmiştir. Aynı paket içerikleriyle sonraki derlemelerde daha küçük delta beklenir; PHP/Cloudflare değişirse veya ilk geçişte tam paket gerekebilir.
+Kısmi paket biçimi (AWS1) eski sürümlerle uyumludur. CI yeniden oluşturulan APK'yi orijinaliyle bayt düzeyinde karşılaştırır; %15'ten az tasarruf varsa yalnız tam APK yayımlanır. PHP rootfs arşivi her derlemede güncel bağımlılıklarla hazırlanır; doğrulanmış önceki aynı sürüm kanalındaki APK'nin rootfs içeriği yeni çalışma zamanı ile eşleşirse eski arşivin baytları yeniden kullanılır. Yapı günlüğü zaman damgası dışındaki çalışma zamanı değişiklikleri korunur. Değişen ZIP bileşenlerinde daha küçük bayt blokları da eşleştirilir. ARM64 yayın APK'sında kullanılmayan x86-64 çalışma zamanı bulunmaz. PHP/Cloudflare paketleri değiştiğinde kısmi paket büyüyebilir; tam APK seçeneği korunur.
 
 Sunucu PHP işçilerini ayrı bir işlem grubunda çalıştırır; durdurma işlemi tüm grubu sonlandırır. Emülatör testi eski dinleyicinin kapandığını doğrulamadan yeniden başlatmaz.
 
