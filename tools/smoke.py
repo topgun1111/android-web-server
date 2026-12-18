@@ -71,6 +71,11 @@ if stable_apk:
     prepare_site(STABLE_PACKAGE, "<?php echo 'stable-only';")
 adb("install", "-g", apk)
 prepare_site(PACKAGE, "<?php echo strrev('KO-php');")
+# Test düzeni Advanced'i 8090'da bekler; uygulamanın varsayılanı 8080'dir (Stable ile ortak adres).
+adb("shell", "run-as", PACKAGE, "mkdir", "-p", "shared_prefs")
+subprocess.run(["adb", "shell", "-T", f"run-as {PACKAGE} tee shared_prefs/ports.xml >/dev/null"],
+               input='<?xml version="1.0" encoding="utf-8"?><map><int name="preferred" value="8090" /></map>',
+               text=True, check=True)
 adb("forward", "tcp:8080", "tcp:8080")
 adb("forward", "tcp:8090", "tcp:8090")
 

@@ -511,7 +511,7 @@ public final class MainActivity extends Activity {
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(24, 8, 24, 8);
-        info(form, "Advanced için ayrı bir Cloudflare named tunnel, token ve hostname oluşturun. Public hostname hedefi: http://127.0.0.1:" + WebService.FIRST_PORT);
+        info(form, "Cloudflare named tunnel public hostname hedefi: http://127.0.0.1:" + WebService.preferredPort(this) + " (Stable ile aynı; hangisi çalışıyorsa o yanıt verir).");
         EditText address = new EditText(this);
         address.setSingleLine(true);
         address.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);

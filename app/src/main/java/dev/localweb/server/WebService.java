@@ -9,7 +9,17 @@ import java.net.ServerSocket;
 import java.util.*;
 
 public final class WebService extends Service {
+    /** Yedek port aralığı: tercih edilen port doluysa (ör. Stable çalışıyorsa) 8090–8099 kullanılır. */
     static final int FIRST_PORT = 8090;
+    /** Tercih edilen port: Stable ile aynı 8080; böylece tek Cloudflare adresi hangisi çalışıyorsa ona gider. */
+    static final int DEFAULT_PREFERRED_PORT = 8080;
+    /** Bu çalıştırmada tünelin beklediği port (tercih edilen port). */
+    static volatile int tunnelPort = DEFAULT_PREFERRED_PORT;
+
+    static int preferredPort(android.content.Context context) {
+        int value = context.getSharedPreferences("ports", MODE_PRIVATE).getInt("preferred", DEFAULT_PREFERRED_PORT);
+        return value >= 1024 && value <= 65535 ? value : DEFAULT_PREFERRED_PORT;
+    }
     static volatile int port;
     static volatile boolean ready;
     static volatile boolean active;
@@ -133,7 +143,8 @@ public final class WebService extends Service {
         RuntimeFiles.requireExternal(this);
         File site = RuntimeFiles.site(this);
         if (!site.isDirectory()) throw new IOException("Önce site ZIP dosyasını aktarın.");
-        port = choosePort();
+        tunnelPort = preferredPort(this);
+        port = choosePort(tunnelPort);
         Diagnostics.add("Yerel port seçildi: " + port);
         String libs = getApplicationInfo().nativeLibraryDir;
         File runtime = RuntimeFiles.runtime(this);
@@ -321,8 +332,13 @@ public final class WebService extends Service {
         }
     }
 
-    private static int choosePort() throws IOException {
+    private static int choosePort(int preferred) throws IOException {
+        List<Integer> candidates = new ArrayList<>();
+        candidates.add(preferred);
         for (int candidate = FIRST_PORT; candidate < FIRST_PORT + 10; candidate++) {
+            if (candidate != preferred) candidates.add(candidate);
+        }
+        for (int candidate : candidates) {
             try (ServerSocket probe = new ServerSocket()) {
                 probe.setReuseAddress(true);
                 probe.bind(new InetSocketAddress("127.0.0.1", candidate));
@@ -331,7 +347,7 @@ public final class WebService extends Service {
                 // Another server may already be running on this device.
             }
         }
-        throw new IOException(FIRST_PORT + "–" + (FIRST_PORT + 9) + " arası bağlantı noktaları dolu.");
+        throw new IOException(preferred + " ve " + FIRST_PORT + "–" + (FIRST_PORT + 9) + " arası bağlantı noktaları dolu.");
     }
 
     @Override public synchronized void onDestroy() {
