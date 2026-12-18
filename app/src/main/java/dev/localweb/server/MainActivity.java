@@ -16,6 +16,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 
 public final class MainActivity extends Activity {
+    /** Açılış bildirimine dokununca sunucuyu başlatır. */
+    static final String EXTRA_START_SERVER = "startServer";
     private static final int IMPORT = 7, ALLOW_INSTALL = 8, BACKUP = 9, RESTORE = 10, FTP_EXPORT = 11, LOCAL_FOLDER = 12, ALL_FILES = 13, SETTINGS_EXPORT = 14, SETTINGS_IMPORT = 15;
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private static volatile boolean busy;
@@ -136,12 +138,7 @@ public final class MainActivity extends Activity {
         pullSite = add(pages[2], "GitHub’dan siteyi çek", view -> showGitHubPull());
         start = add(pages[0], "Başlat", view -> {
             if (busy) return;
-            Intent service = new Intent(this, WebService.class);
-            if (WebService.active) stopService(service); else {
-                try { RuntimeFiles.requireExternal(this); } catch (java.io.IOException e) { WebService.status = e.getMessage(); return; }
-                if (!RuntimeFiles.site(this).isDirectory()) { WebService.status = "Önce site klasörünü seçin veya ZIP dosyasını aktarın."; return; }
-                startForegroundService(service);
-            }
+            if (WebService.active) stopService(new Intent(this, WebService.class)); else startServer();
         });
         openSite = add(pages[0], "Tarayıcıda aç", view -> {
             if (!WebService.ready) return;
@@ -157,6 +154,14 @@ public final class MainActivity extends Activity {
         }));
         add(pages[0], "Tanılama", view -> showDiagnostics());
         add(pages[0], "Arka planda çalışma", view -> showBackground());
+        CheckBox boot = new CheckBox(this);
+        boot.setText("Telefon açılınca sunucuyu başlat");
+        boot.setChecked(BootReceiver.enabled(this));
+        boot.setOnCheckedChangeListener((view, on) -> {
+            getSharedPreferences("server", MODE_PRIVATE).edit().putBoolean(BootReceiver.PREF, on).apply();
+            if (on) Toast.makeText(this, "Yalnız yerel sunucu başlar; İnternet tüneli otomatik açılmaz.", Toast.LENGTH_LONG).show();
+        });
+        pages[0].addView(boot);
         add(pages[2], "Site klasörünü seç", view -> showSiteLocation());
         ftpSite = add(pages[2], "FTP’den site al", view -> {
             if (FtpScreen.operationActive()) {
@@ -209,6 +214,24 @@ public final class MainActivity extends Activity {
         setContentView(layout);
         selectTab(saved == null ? 0 : saved.getInt("tab", 0));
         handler.post(refresh);
+        if (saved == null) startFromNotification(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        startFromNotification(intent);
+    }
+
+    private void startFromNotification(Intent intent) {
+        if (intent == null || !intent.getBooleanExtra(EXTRA_START_SERVER, false)) return;
+        intent.removeExtra(EXTRA_START_SERVER);
+        if (!busy && !WebService.active) startServer();
+    }
+
+    private void startServer() {
+        try { RuntimeFiles.requireExternal(this); } catch (java.io.IOException e) { WebService.status = e.getMessage(); return; }
+        if (!RuntimeFiles.site(this).isDirectory()) { WebService.status = "Önce site klasörünü seçin veya ZIP dosyasını aktarın."; return; }
+        startForegroundService(new Intent(this, WebService.class));
     }
 
     private void selectTab(int index) {
@@ -238,7 +261,8 @@ public final class MainActivity extends Activity {
         PowerManager power = getSystemService(PowerManager.class);
         boolean exempt = power.isIgnoringBatteryOptimizations(getPackageName());
         String state = exempt ? "Android pil optimizasyonu: muaf." : "Android pil optimizasyonu: uygulanıyor.";
-        String guidance = "\n\nVivo / OriginOS: Ayarlar → Pil → Arka plan güç tüketimi yönetimi. Rust Web Server Advanced için arka planda çalışmaya izin ver. Bu üretici ayarı yukarıdaki Android durumunda görünmeyebilir.";
+        String guidance = "\n\nVivo / OriginOS: Ayarlar → Pil → Arka plan güç tüketimi yönetimi. Rust Web Server Advanced için arka planda çalışmaya izin ver. Bu üretici ayarı yukarıdaki Android durumunda görünmeyebilir."
+                + "\n\n\"Telefon açılınca sunucuyu başlat\" seçiliyse bazı üreticilerde ayrıca \"Otomatik başlatma\" izni gerekir. PHP takılırsa sunucu kendini kısa sürede yeniden başlatır; Durdur'a bastığınızda yeniden başlamaz.";
         new AlertDialog.Builder(this).setTitle("Arka planda çalışma").setMessage(state + guidance)
                 .setNeutralButton("Uygulama ayarları", (dialog, which) -> startActivity(
                         new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))))
