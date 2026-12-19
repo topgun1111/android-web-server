@@ -439,6 +439,9 @@ def boot_checked():
     return node.get("checked") == "true"
 
 
+# Sayfa uzadıkça (ör. Siteler düğmesi) kutu ekranın altında kalabilir: görünmüyorsa kaydır.
+if BOOT_LABEL not in ui_texts():
+    adb("shell", "input", "swipe", str(width//2), str(height*4//5), str(width//2), str(height*2//5), "350")
 assert not boot_checked(), "Boot setting must default to off"
 tap(BOOT_LABEL)
 assert boot_checked()
