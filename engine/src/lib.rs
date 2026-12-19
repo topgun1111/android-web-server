@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod config;
 pub mod database;
 pub mod http;
@@ -5,6 +6,7 @@ pub mod logging;
 pub mod observe;
 pub mod php;
 pub mod routes;
+pub mod scheduler;
 pub mod sites;
 pub mod status;
 pub mod supervisor;

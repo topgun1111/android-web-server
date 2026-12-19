@@ -11,6 +11,7 @@ hyper-util = { version = "=0.1.22", features = ["tokio"] }
 http-body-util = "=0.1.5"
 bytes = "1"
 # Pure-Rust, cross-platform codecs; no native zlib or paid service.
+crc32fast = "=1.5.6"
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 brotli = "=9.1.6"
 httpdate = "=1.0.4"

@@ -20,8 +20,9 @@ public final class MainActivity extends Activity {
     static final String EXTRA_START_SERVER = "startServer";
     private static final int IMPORT = 7, ALLOW_INSTALL = 8, BACKUP = 9, RESTORE = 10, FTP_EXPORT = 11, LOCAL_FOLDER = 12, ALL_FILES = 13, SETTINGS_EXPORT = 14, SETTINGS_IMPORT = 15;
     static final int LOG_EXPORT = 16;
-    static final int SITES_FOLDER = 17;
+    static final int SITES_FOLDER = 17, BACKUP_FOLDER = 18;
     private SitesScreen sites;
+    private BackupScreen backupScreen;
     private MonitorScreen monitor;
     private DatabaseScreen databases;
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
@@ -167,6 +168,7 @@ public final class MainActivity extends Activity {
         add(pages[0], "İzleme", view -> { if (monitor == null) monitor = new MonitorScreen(this); monitor.open(); });
         add(pages[0], "Veritabanı", view -> { if (databases == null) databases = new DatabaseScreen(this); databases.open(); });
         add(pages[0], "Siteler", view -> { if (sites == null) sites = new SitesScreen(this); sites.open(); });
+        add(pages[0], "Yedekleme", view -> { if (backupScreen == null) backupScreen = new BackupScreen(this); backupScreen.open(); });
         add(pages[0], "Arka planda çalışma", view -> showBackground());
         CheckBox boot = new CheckBox(this);
         boot.setText("Telefon açılınca sunucuyu başlat");
@@ -858,6 +860,10 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (request == SITES_FOLDER) {
             if (result == RESULT_OK && data != null && sites != null) sites.folderPicked(data.getData());
+            return;
+        }
+        if (request == BACKUP_FOLDER) {
+            if (result == RESULT_OK && data != null && backupScreen != null) backupScreen.folderPicked(data.getData());
             return;
         }
         if (request == LOG_EXPORT) {

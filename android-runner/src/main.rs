@@ -54,6 +54,13 @@ fn run_sites(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// P7: yedekleme/zamanlama komutları (set/show/tick/run/list/verify/restore-to/history).
+fn run_backup(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> {
+    let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+    web_server_engine::backup::cli::run(&args, &mut io::stdout().lock())?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run() -> io::Result<ExitCode> {
     let mut args = env::args_os().skip(1).peekable();
     if args.peek().is_some_and(|first| first == "--logs") {
@@ -63,6 +70,10 @@ fn run() -> io::Result<ExitCode> {
     if args.peek().is_some_and(|first| first == "--db") {
         args.next();
         return run_db(args);
+    }
+    if args.peek().is_some_and(|first| first == "--backup") {
+        args.next();
+        return run_backup(args);
     }
     if args.peek().is_some_and(|first| first == "--sites") {
         args.next();

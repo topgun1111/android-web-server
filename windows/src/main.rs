@@ -83,9 +83,16 @@ fn main() -> ExitCode {
     }
     // P5: `--sites <ayar-klasörü> init|list|add|edit|enable|disable|remove|paths|port ...`.
     let mut raw = env::args_os().skip(1);
-    if raw.next().is_some_and(|first| first == "--sites") {
+    let first = raw.next();
+    let backup = first.as_ref().is_some_and(|f| f == "--backup");
+    if backup || first.as_ref().is_some_and(|f| f == "--sites") {
         let args: Vec<String> = raw.map(|a| a.to_string_lossy().into_owned()).collect();
-        return match web_server_engine::sites::cli::run(&args, &mut io::stdout().lock()) {
+        let result = if backup {
+            web_server_engine::backup::cli::run(&args, &mut io::stdout().lock())
+        } else {
+            web_server_engine::sites::cli::run(&args, &mut io::stdout().lock())
+        };
+        return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("Error: {error}");

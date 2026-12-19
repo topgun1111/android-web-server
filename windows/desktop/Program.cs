@@ -107,6 +107,7 @@ internal sealed partial class ServerWindow : Form
         AddWorkspaceMenu();
         AddHostingMenu();
         AddSitesHooks();
+        AddBackupHooks();
         AddPortableSettingsMenu();
         AddUpdateMenu();
         UpdateControls();

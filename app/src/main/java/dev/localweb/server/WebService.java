@@ -138,6 +138,8 @@ public final class WebService extends Service {
         notifyStatus(status);
         // P5: ek siteler ana sunucu hazır olunca başlar; hata ana siteyi etkilemez.
         ExtraSites.startEnabled(this);
+        // P7: yedek zamanlayıcısı; hata ana siteyi etkilemez.
+        BackupScreen.startTicker(this);
     }
 
     /** Motor modu çıkış kodları: engine/src/status.rs içindeki sözleşme. */
@@ -186,6 +188,7 @@ public final class WebService extends Service {
             Thread.currentThread().interrupt();
         } finally {
             ExtraSites.stopAll(this);
+            BackupScreen.stopTicker();
             TunnelManager.stop();
             synchronized (this) {
                 // Clean up workers even if the parent exits unexpectedly.
@@ -469,6 +472,7 @@ public final class WebService extends Service {
         if (running == this) running = null;
         releaseCpuWakeLock();
         ExtraSites.stopAll(this);
+        BackupScreen.stopTicker();
         TunnelManager.stop();
         Diagnostics.add("Sunucu hizmeti durdu");
         ready = false;
