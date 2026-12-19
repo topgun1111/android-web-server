@@ -846,6 +846,106 @@ async fn dynamic_compression_respects_all_cache_control_fields() {
     }
 }
 
+/// `X-Compress: ok` opt-in: özel/oturumlu/sorgulu sayfa sıkışır; işaret istemciye sızmaz;
+/// işaretsiz, hassas yol, no-transform, Range ve "ok" dışı değer sıkıştırılmaz.
+#[tokio::test]
+async fn dynamic_compression_opt_in_header() {
+    fn page(opt: Option<&'static str>, cache: &'static str) -> Response<ResBody> {
+        let mut response = Response::new(ResBody::full(Bytes::from(vec![b'x'; 4096])));
+        let headers = response.headers_mut();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=UTF-8"),
+        );
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+        headers.append(header::SET_COOKIE, HeaderValue::from_static("a=1"));
+        if let Some(value) = opt {
+            headers.insert(COMPRESS_OPT_IN_HEADER, HeaderValue::from_static(value));
+        }
+        response
+    }
+    let mut browser = hyper::HeaderMap::new();
+    browser.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+    browser.insert(header::COOKIE, HeaderValue::from_static("PHPSESSID=abc"));
+
+    // Opt-in: private + cookie + query yine de sıkışır, Vary eklenir, işaret silinir.
+    let r = maybe_compress_public_php(
+        &Method::GET,
+        "/page.php",
+        true,
+        &browser,
+        page(Some("ok"), "private, no-store"),
+    )
+    .await;
+    assert_eq!(r.headers()[header::CONTENT_ENCODING], "gzip");
+    assert_eq!(r.headers()[header::VARY], "Accept-Encoding");
+    assert!(!r.headers().contains_key(COMPRESS_OPT_IN_HEADER));
+    assert!(r.headers()[header::CACHE_CONTROL]
+        .to_str()
+        .unwrap()
+        .contains("no-store"));
+    let body = r.into_body().collect().await.unwrap().to_bytes();
+    assert!(body.len() < 100);
+
+    // Reddedilen durumlar: gövde aynen, işaret yine de silinir.
+    let mut ranged = browser.clone();
+    ranged.insert(header::RANGE, HeaderValue::from_static("bytes=0-9"));
+    let cases: Vec<(&str, Option<&'static str>, &str, &hyper::HeaderMap)> = vec![
+        ("no opt-in", None, "/page.php", &browser),
+        ("wrong value", Some("yes"), "/page.php", &browser),
+        ("auth path", Some("ok"), "/auth.php", &browser),
+        ("portal path", Some("ok"), "/portal.php", &browser),
+        ("homework dir", Some("ok"), "/hmwrk/a.php", &browser),
+        ("range request", Some("ok"), "/page.php", &ranged),
+    ];
+    for (name, opt, path, req_headers) in cases {
+        let r = maybe_compress_public_php(
+            &Method::GET,
+            path,
+            false,
+            req_headers,
+            page(opt, "private, no-store"),
+        )
+        .await;
+        assert!(
+            !r.headers().contains_key(header::CONTENT_ENCODING),
+            "{name} was compressed"
+        );
+        assert!(!r.headers().contains_key(COMPRESS_OPT_IN_HEADER), "{name}");
+        assert_eq!(
+            r.into_body().collect().await.unwrap().to_bytes().len(),
+            4096,
+            "{name}"
+        );
+    }
+    // no-transform ve HEAD/POST opt-in ile bile sıkışmaz.
+    let r = maybe_compress_public_php(
+        &Method::GET,
+        "/page.php",
+        false,
+        &browser,
+        page(Some("ok"), "private, no-transform"),
+    )
+    .await;
+    assert!(!r.headers().contains_key(header::CONTENT_ENCODING));
+    for method in [Method::HEAD, Method::POST] {
+        let r = maybe_compress_public_php(
+            &method,
+            "/page.php",
+            false,
+            &browser,
+            page(Some("ok"), "private"),
+        )
+        .await;
+        assert!(!r.headers().contains_key(header::CONTENT_ENCODING));
+    }
+    // Küçük gövde (eşik altı) sıkışmaz ama Vary yine de doğru.
+    let mut tiny = page(Some("ok"), "private");
+    *tiny.body_mut() = ResBody::full(Bytes::from_static(b"hi"));
+    let r = maybe_compress_public_php(&Method::GET, "/page.php", false, &browser, tiny).await;
+    assert!(!r.headers().contains_key(header::CONTENT_ENCODING));
+}
+
 /// P2.QA: site klasörü çalışırken kaybolursa (depolama izni geri alındı, SD kart çıktı) sunucu
 /// çökmez, yol sızdırmaz, 5xx/404 ile genel yanıt verir; klasör dönünce kendiliğinden düzelir.
 #[tokio::test]

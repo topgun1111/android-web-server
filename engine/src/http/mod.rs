@@ -616,8 +616,15 @@ fn map_php(php: PhpStreamResponse) -> Response<ResBody> {
     response
 }
 
-/// Only explicitly public, anonymous, queryless dynamic content can be compressed
-/// automatically. Never compress private/session/token-bearing responses here.
+/// PHP'nin kendi yanıtında koyabileceği, "bu sayfa token/yansıtılan girdi içermiyor, sıkıştır"
+/// işareti. İstemciye ASLA iletilmez (her durumda silinir). Değer tam olarak `ok` olmalı.
+const COMPRESS_OPT_IN_HEADER: &str = "x-compress";
+
+/// Otomatik sıkıştırma iki yoldan biriyle olur:
+/// 1) Açıkça public, anonim, sorgusuz içerik (eski kural, değişmedi).
+/// 2) PHP betiği kendisi `X-Compress: ok` gönderdiyse (özel/oturumlu sayfalar dahil). Betik
+///    yazarı sayfada CSRF/oturum sırrı ile istemci kontrollü yansıyan girdiyi bir arada
+///    bulundurmadığını üstlenir (BREACH). Hassas yollar, no-transform ve Range yine hariçtir.
 async fn maybe_compress_public_php(
     method: &Method,
     path: &str,
@@ -625,6 +632,10 @@ async fn maybe_compress_public_php(
     request_headers: &hyper::HeaderMap,
     mut response: Response<ResBody>,
 ) -> Response<ResBody> {
+    let opt_in = response
+        .headers_mut()
+        .remove(COMPRESS_OPT_IN_HEADER)
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"ok"));
     let h = response.headers();
     // Multiple Cache-Control fields are legal. Reject malformed values and
     // honor a restrictive directive even if another field advertises public.
@@ -647,33 +658,21 @@ async fn maybe_compress_public_php(
         .unwrap_or("")
         .to_owned();
     let media = content_type.split(';').next().unwrap_or("").trim();
-    let eligible = method == Method::GET
-        && !has_query
+    let has_directive = |name: &str| {
+        directives
+            .iter()
+            .any(|v| v.split('=').next().unwrap_or("").trim() == name)
+    };
+    let common = method == Method::GET
         && !path.contains("/hmwrk/")
         && !matches!(path, "/portal.php" | "/homework.php" | "/auth.php")
         && !path.contains('%')
         && response.status() == StatusCode::OK
-        && directives.iter().any(|v| v == "public")
-        && !directives.iter().any(|v| {
-            matches!(
-                v.split('=').next().unwrap_or("").trim(),
-                "private" | "no-store" | "no-cache" | "no-transform"
-            )
-        })
-        && ![header::COOKIE, header::AUTHORIZATION, header::RANGE]
+        && !has_directive("no-transform")
+        && !request_headers.contains_key(header::RANGE)
+        && ![header::CONTENT_ENCODING, header::CONTENT_RANGE]
             .iter()
-            .any(|key| request_headers.contains_key(key))
-        && !request_headers
-            .keys()
-            .any(|name| name.as_str().starts_with("cf-access-"))
-        && ![
-            header::SET_COOKIE,
-            header::CONTENT_ENCODING,
-            header::CONTENT_RANGE,
-        ]
-        .iter()
-        .any(|key| h.contains_key(key))
-        && !h.contains_key(header::VARY)
+            .any(|key| h.contains_key(key))
         && matches!(
             media,
             "text/html"
@@ -683,12 +682,25 @@ async fn maybe_compress_public_php(
                 | "application/json"
                 | "image/svg+xml"
         );
+    let public_ok = common
+        && !has_query
+        && directives.iter().any(|v| v == "public")
+        && !(has_directive("private") || has_directive("no-store") || has_directive("no-cache"))
+        && ![header::COOKIE, header::AUTHORIZATION]
+            .iter()
+            .any(|key| request_headers.contains_key(key))
+        && !request_headers
+            .keys()
+            .any(|name| name.as_str().starts_with("cf-access-"))
+        && !h.contains_key(header::SET_COOKIE)
+        && !h.contains_key(header::VARY);
+    let eligible = public_ok || (opt_in && common);
     if !eligible {
         return response;
     }
     response
         .headers_mut()
-        .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        .append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     if !matches!(
         compression::preferences(request_headers).select(true),
         Some(compression::Encoding::Gzip | compression::Encoding::Brotli)
