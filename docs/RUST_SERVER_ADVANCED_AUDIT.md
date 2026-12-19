@@ -41,7 +41,7 @@ Original phase numbering is deliberately preserved; delivery order is **1 → 2 
 | Order | Phase | Prerequisite | State |
 |---|---|---|---|
 | 1 | P1 Rust HTTP foundation | Baseline captured | REVIEW — released in Advanced 0.2.0; emulator/CI evidence only, physical ARM64 and baseline p50/p95/RSS comparison outstanding |
-| 2 | P2 Reliability, security and hosting | P1 | IN PROGRESS — P2.1–P2.4 code released (0.2.x); P2.QA not done (see ledger 2026-12-19) |
+| 2 | P2 Reliability, security and hosting | P1 | ACCEPTED BY OWNER 2026-12-19 (owner decision, not evidence-based) — P2.1–P2.4 code released (0.2.x); the P2.QA checklist items 1–11 still have NO recorded evidence and stay open as follow-up |
 | 3 | P3 Observability and dashboard | P2 | REVIEW — started out of order on owner instruction 2026-12-19 while P2.QA is open; engine counters, rotating redacted logs, `telemetry.json`, `--logs` query CLI and Android/Windows monitor screens implemented (ledger 2026-12-19 P3.2–P3.4); device/UI evidence outstanding |
 | 4 | P6 Performance and protocol efficiency | P3 | REVIEW — implemented early as S1–S8 in `docs/SERVER_SPEEDUP_AUDIT.md` (owner-authorized, out of order); released in 0.2.6 |
 | 5 | P4 Databases | P6 | DEFERRED |
