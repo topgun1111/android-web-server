@@ -440,7 +440,9 @@ def boot_checked():
 
 
 # Sayfa uzadıkça (ör. Siteler düğmesi) kutu ekranın altında kalabilir: görünmüyorsa kaydır.
-if BOOT_LABEL not in ui_texts():
+for _ in range(4):
+    if BOOT_LABEL in ui_texts():
+        break
     adb("shell", "input", "swipe", str(width//2), str(height*4//5), str(width//2), str(height*2//5), "350")
 assert not boot_checked(), "Boot setting must default to off"
 tap(BOOT_LABEL)
