@@ -109,11 +109,18 @@ def main():
     a.add_argument("--pages", default="portal.php,index.php,homework.php,dosyalar.php,galeri.php,disiplin.php,coloring.php,panel.php,ev_dosyalari.php,shell.php,scoreboard.php,olcek.php,sozlu_notlari.php")
     a.add_argument("--count", type=int, default=30)
     a.add_argument("--json", type=Path)
+    a.add_argument("--inject-optin", action="store_true",
+                   help="Kopyadaki PHP dosyalarının başına X-Compress: ok başlığı ekler (yalnızca kopya; ölçüm içindir)")
     args = a.parse_args()
     pages = args.pages.split(",")
     with tempfile.TemporaryDirectory(prefix="sitebench ") as tmp:
         site = Path(tmp) / "site"
         shutil.copytree(args.site, site, ignore=shutil.ignore_patterns(".git"))
+        if args.inject_optin:
+            for f in site.glob("*.php"):
+                text = f.read_text(encoding="utf-8", errors="surrogateescape")
+                if text.startswith("<?php") and "declare(strict_types" not in text[:200]:
+                    f.write_text("<?php header('X-Compress: ok'); " + text[5:], encoding="utf-8", errors="surrogateescape")
         sessions = site / "data" / "sessions"
         sessions.mkdir(parents=True, exist_ok=True)
         (sessions / f"sess_{SESSION_ID}").write_text("hw_dashboard_auth|b:1;")
