@@ -233,6 +233,7 @@ public final class WebService extends Service {
                     "--listen", "127.0.0.1:" + port, "--site", site.getPath(), "--php-root", "/site",
                     "--fpm-socket", socket.getPath(), "--fpm-log", new File(engineDir, "fpm-error.log").getPath(),
                     "--fpm-pid", new File(engineDir, "fpm.pid").getPath(),
+                    "--state-dir", MonitorScreen.stateDir(this).getPath(),
                     "--workers", String.valueOf(profile.phpWorkers),
                     "--threads", String.valueOf(profile.rustThreads),
                     "--verify-opcache", "--exit-on-stdin-eof", "--"));

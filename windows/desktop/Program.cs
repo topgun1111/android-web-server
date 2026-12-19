@@ -177,6 +177,8 @@ internal sealed partial class ServerWindow : Form
             var runtimeTemp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Rust Web Server Advanced", "runtime-temp");
             Directory.CreateDirectory(runtimeTemp);
+            // P3: günlük + telemetri klasörü (site klasörünün dışında; çalıştırıcı site içindeyse reddeder).
+            start.EnvironmentVariables["RWS_STATE_DIR"] = StateDirectory;
             start.EnvironmentVariables["TEMP"] = runtimeTemp;
             start.EnvironmentVariables["TMP"] = runtimeTemp;
             var started = Process.Start(start);

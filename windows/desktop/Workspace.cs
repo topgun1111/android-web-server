@@ -26,6 +26,7 @@ internal sealed partial class ServerWindow
         siteMenu.DropDownItems.Add("FTP’den site al…", null, delegate { OpenFtpSite(); });
         actions.Items.Add(siteMenu);
         actions.Items.Add("Tanılama", null, delegate { ShowDiagnostics(); });
+        actions.Items.Add("İzleme", null, delegate { ShowMonitor(); });
         actions.Items.Add("Bağlantıyı test et", null, async delegate {
             try
             {

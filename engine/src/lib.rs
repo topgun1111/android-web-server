@@ -1,5 +1,7 @@
 pub mod config;
 pub mod http;
+pub mod logging;
+pub mod observe;
 pub mod php;
 pub mod routes;
 pub mod status;

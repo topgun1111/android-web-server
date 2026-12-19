@@ -20,6 +20,7 @@ use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::oneshot;
 use web_server_engine::config::{FastCgiEndpoint, Limits, ServerConfig};
 use web_server_engine::http;
+use web_server_engine::observe;
 use web_server_engine::php::{fastcgi, FastCgiPool, PhpRequest, PhpWorkers};
 use web_server_engine::status::{self, exit, State};
 use web_server_engine::supervisor::{
@@ -46,6 +47,8 @@ pub struct Options {
     pub threads: usize,
     pub verify_opcache: bool,
     pub exit_on_stdin_eof: bool,
+    /// P3: uygulama-özel durum klasörü (logs/, telemetry.json). Site klasörünün dışında olmalı.
+    pub state_dir: Option<PathBuf>,
     pub command: Vec<OsString>,
 }
 
@@ -60,6 +63,7 @@ pub fn parse(args: Vec<OsString>) -> io::Result<Options> {
     let mut fpm_socket = None;
     let mut fpm_log = None;
     let mut fpm_pid = None;
+    let mut state_dir = None;
     let mut workers = 4;
     let mut threads = 2;
     let mut verify_opcache = false;
@@ -104,6 +108,7 @@ pub fn parse(args: Vec<OsString>) -> io::Result<Options> {
             "--fpm-socket" => fpm_socket = Some(PathBuf::from(value)),
             "--fpm-log" => fpm_log = Some(PathBuf::from(value)),
             "--fpm-pid" => fpm_pid = Some(PathBuf::from(value)),
+            "--state-dir" => state_dir = Some(PathBuf::from(value)),
             "--workers" => {
                 workers = text()?
                     .parse()
@@ -144,6 +149,7 @@ pub fn parse(args: Vec<OsString>) -> io::Result<Options> {
         threads,
         verify_opcache,
         exit_on_stdin_eof,
+        state_dir,
         command,
     })
 }
@@ -221,14 +227,34 @@ pub async fn serve(
         trusted_proxy_headers: false,
     };
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
-    let mut server = tokio::spawn(http::serve_listener(
-        listener,
-        config,
-        Arc::new(pool),
-        async {
-            let _ = stop_rx.await;
-        },
-    ));
+    // P3: log + telemetri. Kurulamazsa sunucu gözlemsiz devam eder (yalnızca uyarı).
+    let observed = options.state_dir.as_ref().and_then(|dir| {
+        observe::start(dir, &config.document_root)
+            .map_err(|error| eprintln!("AWS_RUST_ENGINE=observability disabled: {error}"))
+            .ok()
+    });
+    let observability = observed.as_ref().map(|o| http::Observability {
+        telemetry: o.observability.telemetry.clone(),
+        access_log: o.observability.access_log.clone(),
+    });
+    let shutdown = async {
+        let _ = stop_rx.await;
+    };
+    let mut server = match observability {
+        Some(observability) => tokio::spawn(http::serve_listener_observed(
+            listener,
+            config,
+            Arc::new(pool),
+            shutdown,
+            observability,
+        )),
+        None => tokio::spawn(http::serve_listener(
+            listener,
+            config,
+            Arc::new(pool),
+            shutdown,
+        )),
+    };
     status::emit(State::Ready, "");
     // Java hazır durumunu bu satırla anlar (eski sürümlerle uyum).
     eprintln!("AWS_RUST_HTTP=ready");
@@ -247,6 +273,7 @@ pub async fn serve(
         let _ = tokio::time::timeout(Duration::from_secs(12), &mut server).await;
     }
     fpm.stop(0);
+    // Son durum satırı log dosyasına da düşsün; sonra telemetri dosyası running=false yazar.
     let code = match outcome {
         Outcome::Requested => {
             status::emit(State::Stopped, "");
@@ -264,6 +291,10 @@ pub async fn serve(
             exit::HTTP_FAILED
         }
     };
+    if let Some(observed) = &observed {
+        observed.sink.flush();
+    }
+    drop(observed);
     Ok(code)
 }
 
@@ -738,6 +769,7 @@ mod tests {
                 threads: 2,
                 verify_opcache: false,
                 exit_on_stdin_eof: false,
+                state_dir: None,
                 command,
             }
         }

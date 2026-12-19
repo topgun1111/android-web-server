@@ -1,6 +1,7 @@
 """Run a disposable PHP site through the Rust Windows launcher."""
 
 import http.cookiejar
+import json
 import os
 import shutil
 import socket
@@ -36,6 +37,32 @@ def wait_gone(pids, seconds=10):
             print("Still running:", alive, flush=True)
             return False
         time.sleep(0.5)
+
+
+def check_observability(executable, state_dir):
+    """P3: telemetry.json yenilenir, günlük komutu satır döndürür ve yol/sorgu/çerez sızmaz."""
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            data = json.loads((state_dir / "telemetry.json").read_text(encoding="utf-8"))
+            if data["running"] and data["stats"]["requests_finished"] >= 6:
+                break
+        except (OSError, ValueError, KeyError):
+            pass
+        assert time.monotonic() < deadline, "telemetry.json did not report the requests"
+        time.sleep(0.3)
+    assert data["state"] == "READY", data
+    assert data["stats"]["status"]["4xx"] >= 1 and data["stats"]["kind"]["php"] >= 1, data
+    time.sleep(1)
+    out = subprocess.check_output([str(executable), "--logs", str(state_dir), "tail", "access", "--limit", "50"], text=True)
+    lines = [line for line in out.splitlines() if line]
+    assert len(lines) >= 6, out
+    for line in lines:
+        assert len(line.split("\t")) == 8, line
+    for secret in ("private.txt", "style.css", "homework", "127.0.0.1", "PHPSESSID"):
+        assert secret not in out, f"{secret} leaked into the access log"
+    service = subprocess.check_output([str(executable), "--logs", str(state_dir), "tail", "service"], text=True)
+    assert "READY" in service, service
 
 
 def main():
@@ -86,7 +113,10 @@ def main():
         if legacy:
             command.append("--legacy")
         expected_child = "php.exe" if legacy else "php-cgi.exe"
-        with subprocess.Popen(command, stdin=subprocess.PIPE) as server:
+        # P3: günlük + telemetri klasörü (site klasörünün dışında).
+        state_dir = Path(tempfile.mkdtemp(prefix="rws state "))
+        env = {**os.environ, "RWS_STATE_DIR": str(state_dir)}
+        with subprocess.Popen(command, stdin=subprocess.PIPE, env=env) as server:
             try:
                 deadline = time.monotonic() + 20
                 while True:
@@ -135,10 +165,15 @@ def main():
                     assert error.code == 404
                 else:
                     raise AssertionError("Private fixture was served")
+                if not legacy:
+                    check_observability(executable, state_dir)
             finally:
                 if server.poll() is None:
                     server.communicate(b"\n", timeout=10)
             assert server.returncode == 0
+        if not legacy:
+            final = json.loads((state_dir / "telemetry.json").read_text(encoding="utf-8"))
+            assert final["running"] is False, "telemetry must mark the stop"
         assert wait_gone(workers), "PHP workers survived an orderly stop"
         with socket.socket() as probe:
             probe.settimeout(1)

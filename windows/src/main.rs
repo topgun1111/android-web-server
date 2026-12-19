@@ -21,7 +21,8 @@ use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 use web_server_engine::config::{FastCgiEndpoint, Limits, ServerConfig};
-use web_server_engine::http::serve_listener;
+use web_server_engine::http::{serve_listener, serve_listener_observed};
+use web_server_engine::observe;
 use web_server_engine::php::process::{free_loopback_port, php_cgi_command};
 use web_server_engine::php::{
     FastCgiPool, PhpBackend, PhpError, PhpFuture, PhpRequest, PhpStreamFuture, PhpWorkers,
@@ -49,9 +50,23 @@ struct Options {
     port: u16,
     bind: Ipv4Addr,
     legacy: bool,
+    /// P3: `RWS_STATE_DIR` ortam değişkeni (logs/, telemetry.json); yoksa gözlem kapalı.
+    state_dir: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
+    // P3: `--logs <state-dir> tail|export|clear ...` arayüzün log sorgusudur; sunucu başlatmaz.
+    let mut raw = env::args_os().skip(1);
+    if raw.next().is_some_and(|first| first == "--logs") {
+        let args: Vec<String> = raw.map(|a| a.to_string_lossy().into_owned()).collect();
+        return match web_server_engine::logging::cli::run(&args, &mut io::stdout().lock()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Error: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let options = match parse(env::args_os().skip(1).collect()) {
         Ok(options) => options,
         Err(error) => {
@@ -99,6 +114,9 @@ fn parse(args: Vec<OsString>) -> Result<Options, Box<dyn std::error::Error>> {
             Ipv4Addr::LOCALHOST
         },
         legacy,
+        state_dir: env::var_os("RWS_STATE_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from),
     })
 }
 
@@ -201,9 +219,28 @@ async fn serve_engine(
     } = started;
     let backend = workers.backend.clone();
     let (shutdown, shutdown_signal) = tokio::sync::oneshot::channel::<()>();
-    let mut server = tokio::spawn(serve_listener(listener, config, backend, async {
+    // P3: log + telemetri. Kurulamazsa sunucu gözlemsiz devam eder (yalnızca uyarı).
+    let observed = options.state_dir.as_ref().and_then(|dir| {
+        observe::start(dir, &config.document_root)
+            .map_err(|error| eprintln!("Warning: observability disabled: {error}"))
+            .ok()
+    });
+    let shutdown_future = async {
         let _ = shutdown_signal.await;
-    }));
+    };
+    let mut server = match &observed {
+        Some(o) => tokio::spawn(serve_listener_observed(
+            listener,
+            config,
+            backend,
+            shutdown_future,
+            web_server_engine::http::Observability {
+                telemetry: o.observability.telemetry.clone(),
+                access_log: o.observability.access_log.clone(),
+            },
+        )),
+        None => tokio::spawn(serve_listener(listener, config, backend, shutdown_future)),
+    };
     status::emit(State::Ready, "");
     eprintln!("PHP address: http://{address}/ . Press Enter to stop.");
 
@@ -233,7 +270,7 @@ async fn serve_engine(
     for index in 0..workers.count() {
         workers.stop(index);
     }
-    match outcome {
+    let code = match outcome {
         None => {
             status::emit(State::Stopped, "");
             exit::STOPPED
@@ -248,7 +285,12 @@ async fn serve_engine(
             status::emit(State::Stopped, reason);
             code
         }
+    };
+    if let Some(observed) = &observed {
+        observed.sink.flush();
     }
+    drop(observed);
+    code
 }
 
 enum Startup {
@@ -699,6 +741,7 @@ mod tests {
                     port,
                     bind: Ipv4Addr::LOCALHOST,
                     legacy: false,
+                    state_dir: None,
                 }
             }
         }

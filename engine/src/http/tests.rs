@@ -1042,3 +1042,133 @@ async fn telemetry_counts_a_fixed_request_set() {
     assert!(!json.contains("style.css") && !json.contains("index.php"));
     s.shutdown().await.unwrap();
 }
+
+/// P3.2: access.log gerçek HTTP isteklerinden yazılır ve yol/sorgu/çerez/IP içermez.
+#[tokio::test]
+async fn access_log_has_no_request_content() {
+    use crate::logging::{self, Category, Filter, LogConfig, LogSink};
+    let logs = std::env::temp_dir().join(format!("http-accesslog-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&logs);
+    let sink = LogSink::open(LogConfig::new(&logs), None).unwrap();
+    let mut s = Server::start_full(
+        "accesslog",
+        |_| {},
+        false,
+        Tuning {
+            access_log: Some(sink.clone()),
+            ..Tuning::default()
+        },
+    )
+    .await;
+    // Sorguda ve çerezde sahte gizli değerler: log dosyasında hiçbiri bulunmamalı.
+    assert_eq!(
+        req(s.addr, "GET", "/style.css?token=SECRETQ1").await.status,
+        200
+    );
+    let raw_reply = raw(
+        s.addr,
+        b"GET /index.php HTTP/1.1\r\nHost: x\r\nCookie: PHPSESSID=SECRETC2\r\nAuthorization: Bearer SECRETA3\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(raw_reply.status, 200);
+    assert_eq!(req(s.addr, "GET", "/gizli-dosya-adi.txt").await.status, 404);
+    assert_eq!(req(s.addr, "TRACE", "/index.php").await.status, 405);
+    // Gövde bitince yazılır: kısa bekle.
+    let mut lines = Vec::new();
+    for _ in 0..40 {
+        sink.flush();
+        lines = logging::tail(&logs, Category::Access, 0, 100, &Filter::default()).unwrap();
+        if lines.len() == 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    let text = lines.join("\n");
+    for forbidden in [
+        "SECRET",
+        "style.css",
+        "index.php",
+        "gizli",
+        "127.0.0.1",
+        "token",
+        "PHPSESSID",
+        "Bearer",
+    ] {
+        assert!(!text.contains(forbidden), "{forbidden} sızdı: {text}");
+    }
+    let statuses: Vec<&str> = lines
+        .iter()
+        .map(|l| l.split('\t').nth(4).unwrap())
+        .collect();
+    for want in ["200", "404", "405"] {
+        assert!(statuses.contains(&want), "{statuses:?}");
+    }
+    s.shutdown().await.unwrap();
+    drop(sink);
+    let _ = fs::remove_dir_all(logs);
+}
+
+/// P3.QA: gerçek HTTP üzerinden yük: sayaçlar ve log satırları istek sayısıyla birebir tutmalı.
+#[tokio::test]
+async fn observed_load_counts_match_and_nothing_stalls() {
+    use crate::logging::{self, Category, Filter, LogConfig, LogSink};
+    const TOTAL: usize = 2000;
+    let logs = std::env::temp_dir().join(format!("http-load-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&logs);
+    let sink = LogSink::open(LogConfig::new(&logs), None).unwrap();
+    let telemetry = crate::telemetry::Telemetry::new();
+    let mut s = Server::start_full(
+        "load",
+        |_| {},
+        false,
+        Tuning {
+            telemetry: telemetry.clone(),
+            access_log: Some(sink.clone()),
+            ..Tuning::default()
+        },
+    )
+    .await;
+    let addr = s.addr;
+    let started = std::time::Instant::now();
+    let mut tasks = Vec::new();
+    for worker in 0..20 {
+        tasks.push(tokio::spawn(async move {
+            for i in 0..TOTAL / 20 {
+                let target = if (worker + i) % 10 == 0 {
+                    "/yok.txt"
+                } else {
+                    "/style.css"
+                };
+                let want = if target == "/yok.txt" { 404 } else { 200 };
+                assert_eq!(req(addr, "GET", target).await.status, want);
+            }
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+    assert!(started.elapsed() < Duration::from_secs(60));
+    let mut snapshot = telemetry.snapshot();
+    for _ in 0..100 {
+        if snapshot.requests_finished == TOTAL as u64 && snapshot.active_requests == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        snapshot = telemetry.snapshot();
+    }
+    assert_eq!(snapshot.requests_started, TOTAL as u64);
+    assert_eq!(snapshot.requests_finished, TOTAL as u64);
+    assert_eq!(snapshot.active_requests, 0);
+    assert_eq!(snapshot.status_2xx + snapshot.status_4xx, TOTAL as u64);
+    assert_eq!(snapshot.status_4xx, TOTAL as u64 / 10);
+    sink.flush();
+    let written = logging::tail(&logs, Category::Access, 0, usize::MAX, &Filter::default())
+        .unwrap()
+        .len() as u64;
+    assert_eq!(written + sink.stats().dropped, TOTAL as u64);
+    assert!(!sink.stats().degraded);
+    s.shutdown().await.unwrap();
+    drop(sink);
+    let _ = fs::remove_dir_all(logs);
+}

@@ -1,5 +1,6 @@
 """Smoke-test the PHP runtime in a disposable Android emulator."""
 import http.cookiejar
+import json
 import os
 import re
 import subprocess
@@ -254,6 +255,23 @@ except urllib.error.HTTPError as error:
     assert error.code == 404
 else:
     raise AssertionError("Private data was exposed")
+# P3: telemetri dosyası yayımlanır; istek günlüğü sekmeli, yol/sorgu içermeyen satırlardan oluşur.
+deadline = time.monotonic() + 20
+while True:
+    try:
+        telemetry = json.loads(adb("shell", "run-as", PACKAGE, "cat", "files/monitor/telemetry.json"))
+        access = adb("shell", "run-as", PACKAGE, "cat", "files/monitor/logs/access.log")
+        if telemetry["running"] and telemetry["stats"]["requests_finished"] >= 5 and len(access.splitlines()) >= 5:
+            break
+    except (ValueError, KeyError, subprocess.CalledProcessError):
+        pass
+    assert time.monotonic() < deadline, "telemetry/access log not published on the emulator"
+    time.sleep(1)
+assert telemetry["state"] == "READY" and telemetry["stats"]["status"]["4xx"] >= 1, telemetry
+for line in access.splitlines():
+    assert len(line.split("\t")) == 8, line
+for leaked in ("site.css", "password.hash", "private.txt", "127.0.0.1"):
+    assert leaked not in access, f"{leaked} leaked into access.log"
 portal = "http://127.0.0.1:8090/portal.php"
 client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 with client.open(portal, timeout=5) as response:

@@ -33,8 +33,19 @@ fn run_legacy(mut args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
     }
 }
 
+/// P3: arayüzün log sorgusu (tail/export/clear); ayrıntı `logging::cli`.
+fn run_logs(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> {
+    let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+    web_server_engine::logging::cli::run(&args, &mut io::stdout().lock())?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run() -> io::Result<ExitCode> {
     let mut args = env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|first| first == "--logs") {
+        args.next();
+        return run_logs(args);
+    }
     if args.peek().is_some_and(|first| first == "--engine") {
         args.next();
         #[cfg(unix)]

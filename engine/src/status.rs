@@ -14,7 +14,22 @@
 //!   3 = PHP yeniden başlatma bütçesi tükendi           → uygulama bir kez bekleyip yeniden deneyebilir
 //!   4 = bağlantı noktası dolu                          → kullanıcıya göster, yeniden başlatma
 //!   5 = HTTP dinleyicisi beklenmedik şekilde durdu    → uygulama yeniden deneyebilir
+use crate::logging::LogSink;
 use std::fmt;
+use std::sync::{Arc, Mutex, OnceLock};
+
+static LAST: Mutex<Option<(State, String)>> = Mutex::new(None);
+static SINK: OnceLock<Arc<LogSink>> = OnceLock::new();
+
+/// P3.2: durum geçişleri (yeniden başlatma nedenleri dahil) `service.log`'a da yazılır.
+pub fn set_log_sink(sink: Arc<LogSink>) {
+    let _ = SINK.set(sink);
+}
+
+/// Son yayımlanan durum ve nedeni (telemetri dosyası için). Henüz yoksa `None`.
+pub fn current() -> Option<(State, String)> {
+    LAST.lock().ok().and_then(|last| last.clone())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -45,6 +60,17 @@ pub fn emit(state: State, reason: &str) {
         .take(160)
         .collect();
     let reason = reason.trim();
+    if let Ok(mut last) = LAST.lock() {
+        *last = Some((state, reason.to_owned()));
+    }
+    if let Some(sink) = SINK.get() {
+        let level = if state == State::Degraded {
+            "warn"
+        } else {
+            "info"
+        };
+        sink.service(level, &format!("{state} {reason}"));
+    }
     if reason.is_empty() {
         eprintln!("AWS_STATE={state}");
     } else {

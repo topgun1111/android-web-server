@@ -3,6 +3,7 @@
 //! Statik dosyaları kendisi akıtır, PHP sayfalarını `PhpBackend` üzerinden gönderir.
 //! Yol kuralları `crate::routes` içindedir (router.php'nin birebir karşılığı).
 use crate::config::ServerConfig;
+use crate::logging::{AccessRecord, LogSink};
 use crate::php::{PhpBackend, PhpBody, PhpError, PhpRequest, PhpStreamResponse};
 use crate::routes::{self, Route};
 use crate::telemetry::{ActiveGuard, Kind, Telemetry};
@@ -63,6 +64,8 @@ pub(crate) struct Tuning {
     pub write_stall_timeout: Duration,
     pub max_connections_per_ip: usize,
     pub telemetry: Arc<Telemetry>,
+    /// P3.2: kişisel veri içermeyen istek logu (yoksa yazılmaz).
+    pub access_log: Option<Arc<LogSink>>,
 }
 
 impl Default for Tuning {
@@ -72,6 +75,7 @@ impl Default for Tuning {
             write_stall_timeout: WRITE_STALL_TIMEOUT,
             max_connections_per_ip: MAX_CONNECTIONS_PER_IP,
             telemetry: Telemetry::new(),
+            access_log: None,
         }
     }
 }
@@ -111,6 +115,28 @@ pub async fn serve_listener_with_telemetry(
 ) -> io::Result<()> {
     let tuning = Tuning {
         telemetry,
+        ..Tuning::default()
+    };
+    serve_tuned(listener, config, php, shutdown, tuning).await
+}
+
+/// P3: sayaçlar + isteğe bağlı log dosyası.
+pub struct Observability {
+    pub telemetry: Arc<Telemetry>,
+    pub access_log: Option<Arc<LogSink>>,
+}
+
+/// [`serve_listener`] plus telemetry and (optionally) the rotating access log.
+pub async fn serve_listener_observed(
+    listener: TcpListener,
+    config: ServerConfig,
+    php: Arc<dyn PhpBackend>,
+    shutdown: impl Future<Output = ()> + Send,
+    observability: Observability,
+) -> io::Result<()> {
+    let tuning = Tuning {
+        telemetry: observability.telemetry,
+        access_log: observability.access_log,
         ..Tuning::default()
     };
     serve_tuned(listener, config, php, shutdown, tuning).await
@@ -288,11 +314,13 @@ async fn handle(
     let started = Instant::now();
     let active = state.tuning.telemetry.begin();
     let config = &state.config;
+    let method = method_label(request.method());
     // TRACE yansıtma saldırıları, CONNECT vekil tüneli: hiçbir zaman desteklenmez.
     if matches!(*request.method(), Method::TRACE | Method::CONNECT) {
         return record_other(
             state,
             started,
+            method,
             finish(text(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed")),
         );
     }
@@ -304,6 +332,7 @@ async fn handle(
         return record_other(
             state,
             started,
+            method,
             finish(text(StatusCode::URI_TOO_LONG, "URI too long")),
         );
     }
@@ -327,7 +356,7 @@ async fn handle(
             response
                 .headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            return record_other(state, started, finish(response));
+            return record_other(state, started, method, finish(response));
         }
         let root = state.root.clone();
         let windows = config.windows_paths;
@@ -345,15 +374,10 @@ async fn handle(
             return record_other(
                 state,
                 started,
+                method,
                 finish(text(StatusCode::NOT_FOUND, "Not found")),
             )
         }
-    };
-    let method = match *request.method() {
-        Method::GET => "GET",
-        Method::HEAD => "HEAD",
-        Method::POST => "POST",
-        _ => "OTHER",
     };
     let id = request_id();
     if method == "POST" {
@@ -392,6 +416,8 @@ async fn handle(
             status,
             complete,
             telemetry: state.tuning.telemetry.clone(),
+            access_log: state.tuning.access_log.clone(),
+            method,
             _active: active,
         },
     );
@@ -399,15 +425,40 @@ async fn handle(
 }
 
 /// İçerik sunmayan erken yanıtlar (reddedilen yöntem, 404, kontrol ucu) telemetriye `Other` olarak girer.
-fn record_other(state: &State, started: Instant, response: Response<ResBody>) -> Response<ResBody> {
-    state.tuning.telemetry.finish(
-        Kind::Other,
-        response.status().as_u16(),
-        0,
-        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        true,
-    );
+fn record_other(
+    state: &State,
+    started: Instant,
+    method: &'static str,
+    response: Response<ResBody>,
+) -> Response<ResBody> {
+    let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let status = response.status().as_u16();
+    state
+        .tuning
+        .telemetry
+        .finish(Kind::Other, status, 0, ms, true);
+    if let Some(log) = &state.tuning.access_log {
+        log.access(&AccessRecord {
+            id: "-",
+            method,
+            kind: "other",
+            status,
+            body_bytes: 0,
+            ms,
+            complete: true,
+        });
+    }
     response
+}
+
+/// Günlüğe yazılacak güvenli yöntem etiketi (bilinmeyen yöntemler `OTHER`).
+fn method_label(method: &Method) -> &'static str {
+    match *method {
+        Method::GET => "GET",
+        Method::HEAD => "HEAD",
+        Method::POST => "POST",
+        _ => "OTHER",
+    }
 }
 
 /// Her yanıtta uygulamaların aradığı başlık + PHP koymadıysa güvenli varsayılanlar.
@@ -997,6 +1048,8 @@ pub struct BodyMeasurement {
     status: u16,
     complete: bool,
     telemetry: Arc<Telemetry>,
+    access_log: Option<Arc<LogSink>>,
+    method: &'static str,
     /// Gövde bitene/bırakılana kadar aktif istek sayısını tutar.
     _active: ActiveGuard,
 }
@@ -1009,13 +1062,20 @@ impl Drop for BodyMeasurement {
             "php" => Kind::Php,
             _ => Kind::Other,
         };
-        self.telemetry.finish(
-            kind,
-            self.status,
-            self.bytes,
-            u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            self.complete,
-        );
+        let total_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.telemetry
+            .finish(kind, self.status, self.bytes, total_ms, self.complete);
+        if let Some(log) = &self.access_log {
+            log.access(&AccessRecord {
+                id: &self.id,
+                method: self.method,
+                kind: self.kind,
+                status: self.status,
+                body_bytes: self.bytes,
+                ms: total_ms,
+                complete: self.complete,
+            });
+        }
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let count = COUNT.fetch_add(1, Ordering::Relaxed);
         if self.kind != "static" || count.is_multiple_of(16) || self.status >= 500 {

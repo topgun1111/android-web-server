@@ -19,6 +19,8 @@ public final class MainActivity extends Activity {
     /** Açılış bildirimine dokununca sunucuyu başlatır. */
     static final String EXTRA_START_SERVER = "startServer";
     private static final int IMPORT = 7, ALLOW_INSTALL = 8, BACKUP = 9, RESTORE = 10, FTP_EXPORT = 11, LOCAL_FOLDER = 12, ALL_FILES = 13, SETTINGS_EXPORT = 14, SETTINGS_IMPORT = 15;
+    static final int LOG_EXPORT = 16;
+    private MonitorScreen monitor;
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private static volatile boolean busy;
     private static volatile Object pendingUpdate;
@@ -159,6 +161,7 @@ public final class MainActivity extends Activity {
             });
         }));
         add(pages[0], "Tanılama", view -> showDiagnostics());
+        add(pages[0], "İzleme", view -> { if (monitor == null) monitor = new MonitorScreen(this); monitor.open(); });
         add(pages[0], "Arka planda çalışma", view -> showBackground());
         CheckBox boot = new CheckBox(this);
         boot.setText("Telefon açılınca sunucuyu başlat");
@@ -848,6 +851,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == LOG_EXPORT) {
+            if (result == RESULT_OK && data != null && data.getData() != null && monitor != null) monitor.export(data.getData());
+            return;
+        }
         if (request == SETTINGS_EXPORT || request == SETTINGS_IMPORT) {
             if (result == RESULT_OK && data != null && data.getData() != null)
                 settingsPassword(data.getData(), request == SETTINGS_EXPORT);
@@ -1093,12 +1100,14 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        if (monitor != null) monitor.onActivityResumed();
         handler.removeCallbacks(refresh);
         handler.post(refresh);
     }
 
     @Override protected void onPause() {
         resumed = false;
+        if (monitor != null) monitor.onActivityPaused();
         handler.removeCallbacks(refresh);
         super.onPause();
     }
