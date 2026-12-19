@@ -429,6 +429,14 @@ for _ in range(20):
     time.sleep(0.5)
 print("Manual stop stayed stopped for 10 s")
 
+def scroll_to(label):
+    """Sayfa uzadıkça (Siteler, Yedekleme düğmeleri) etiket ekranın altında kalabilir: görünene dek kaydır."""
+    for _ in range(5):
+        if label in ui_texts():
+            return
+        adb("shell", "input", "swipe", str(width//2), str(height*4//5), str(width//2), str(height*2//5), "350")
+
+
 # Optional start on boot (default off).
 BOOT_LABEL = "Telefon açılınca sunucuyu başlat"
 
@@ -440,10 +448,7 @@ def boot_checked():
 
 
 # Sayfa uzadıkça (ör. Siteler düğmesi) kutu ekranın altında kalabilir: görünmüyorsa kaydır.
-for _ in range(4):
-    if BOOT_LABEL in ui_texts():
-        break
-    adb("shell", "input", "swipe", str(width//2), str(height*4//5), str(width//2), str(height*2//5), "350")
+scroll_to(BOOT_LABEL)
 assert not boot_checked(), "Boot setting must default to off"
 tap(BOOT_LABEL)
 assert boot_checked()
@@ -478,6 +483,7 @@ assert any(t == "İnterneti aç" for t in ui_texts()), "Tunnel became active aft
 tap("Sunucu")
 if any(t.casefold() == "durdur" for t in ui_texts()):
     stop_site()
+scroll_to(BOOT_LABEL)
 tap(BOOT_LABEL)
 assert not boot_checked(), "Boot setting could not be turned off again"
 print("P2.3 recovery, manual stop and boot setting checks passed")

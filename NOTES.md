@@ -1,7 +1,7 @@
 # Devir notu: Rust Server Advanced
 
 Yeni bir sohbet önce bu dosyayı okusun. Ayrıntılı yol haritası ve kanıt kaydı (ledger): `docs/RUST_SERVER_ADVANCED_AUDIT.md`. Depo kuralları: `AGENTS.md`.
-Son güncelleme: 2026-12-19, sürüm Advanced 0.2.9 (P5 çoklu site).
+Son güncelleme: 2026-12-19, sürüm Advanced 0.2.10 (P7 zamanlanmış yedek).
 
 ## 1. Proje nedir
 Telefondan (Android) ve Windows'tan küçük PHP sitelerini (Gölkent okul sitesi) yayınlayan sunucu. Rust motoru HTTP'yi karşılar, PHP işleri php-fpm (Android, PRoot içinde) ya da php-cgi (Windows) işçilerine gider. Site, Cloudflare tüneliyle `ufukvatan.com.tr` adresinden açılır; tek adres, 8080 portu (Stable ya da Advanced hangisi çalışıyorsa o). Advanced'ın kendi varsayılan portu 8090'dır, 8080 doluysa buna düşer.
@@ -18,7 +18,7 @@ Telefondan (Android) ve Windows'tan küçük PHP sitelerini (Gölkent okul sites
 | P6 | Hız/protokol | Yayında (0.2.6, sırasız yapıldı) |
 | P4 | Veritabanı (SQLite) | Yayında (0.2.8), kapı geçmedi (aşağıda) |
 | P5 | Çoklu site | Yayında (0.2.9): her site ayrı süreç; cihaz/ikinci gerçek site denenmedi |
-| P7 | Zamanlama/yedek otomasyonu | Başlamadı |
+| P7 | Zamanlama/yedek otomasyonu | Yayında (0.2.10): zamanlayıcı + yedek + ekranlar; uzak senkron (P7.3) YOK, cihaz denenmedi |
 
 Sıra: 1 → 2 → 3 → 6 → 4 → 5 → 7.
 
@@ -40,9 +40,9 @@ Sıra: 1 → 2 → 3 → 6 → 4 → 5 → 7.
 
 ## 5. Sıradaki işler
 1. Kullanıcı açık cihaz kontrollerini yapınca sonuçları ledger'a işle.
-2. İstenirse: en çok yazılan Gölkent JSON dosyasını SQLite'a taşıyan küçük PHP betiği (eski JSON silinmeden yan yana).
-3. P5 sonrası: ek site tüneli ve LAN erişimi (şimdilik ek siteler yalnız 127.0.0.1), `sites.tsv`'nin yedek/taşınabilir ayarlara eklenmesi, 2+ sitede RSS/CPU ölçümü, cihazda gerçek ikinci site denemesi.
-4. P7 en sonda.
+2. İstenirse: en çok yazılan Gölkent JSON dosyasını SQLite'a taşıyan küçük PHP betiği (eski JSON silinmeden yan yana). Veri biçimini görmeden yazılmadı: bir örnek JSON gerekir.
+3. Açık: P7.3 uzak senkron (FTP/GitHub, kimlik bilgisi + silme politikası sahibi karar verecek), ek site LAN erişimi, 2+ sitede RSS/CPU ölçümü, cihazda yedek/ikinci site denemesi, yedek şifreleme.
+4. Ek site tüneli için KOD GEREKMEZ: Cloudflare panelinde mevcut tünele ek ad ekleyip `http://127.0.0.1:<site portu>` gösterin.
 
 ## 6. Nasıl çalışılır
 - Klon: `git clone --depth 1 --branch rust-server-advanced https://github.com/topgun1111/android-web-server`; push: `git -c push.negotiate=true push origin rust-server-advanced`.
@@ -58,6 +58,11 @@ Sıra: 1 → 2 → 3 → 6 → 4 → 5 → 7.
 - `main` eski klasörlerini kullanır, hiçbir komut onun verisine dokunmaz. Yeni siteler `<veri>/sites/<id>/` altında.
 - Host'a bağlı site yanlış Host'a 421 verir (IP/localhost serbest). Komutlar: `runner --sites <cfg> init|list|add|edit|enable|disable|remove|paths|port` (`engine/src/sites/`).
 - Android'de ek siteler `/tmp/sessions-<id>` kullanır; ortak `/tmp/sessions` sızıntı yapardı. Windows'ta `RWS_SESSION_DIR`.
+
+## 6c. Yedekleme (P7)
+- `engine/src/scheduler/` saf kurallar (sahte saatle test); `engine/src/backup/` ZIP+manifest+saklama. Komut: `runner --backup <cfg> set|show|tick|run|list|verify|restore-to|history`.
+- Arayüz her 15 dk `tick` çağırır (yalnız uygulama açıkken). Yedek adı `rws-backup-YYYYMMDD-HHMMSS.zip`; saklama yalnız bu desene uyan dosyaları siler.
+- Geri yükleme otomatik değil: `restore-to` yalnızca yeni/boş klasöre açar. CRC32 bozulmayı yakalar, kurcalamayı değil.
 
 ## 7. Dikkat edilecekler
 - Gerçek öğrenci verisi günlüğe, test verisine, ekran görüntüsüne, CI'ya girmez. Test için hep sentetik veri.
