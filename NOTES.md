@@ -32,6 +32,7 @@ Sıra: 1 → 2 → 3 → 6 → 4 → 5 → 7.
 - Gölkent JSON verileri OTOMATİK TAŞINMADI; ayrı bir iş (bkz. 5).
 
 ## 4. Açık kontroller (sahibi, gerçek cihaz)
+2026-12-19: Sahibi P1-P4 ve P6'yı "bitti" saydı (sahip kararı, kanıtsız). Aşağıdaki kontroller artık kapı değil, istenirse yapılacak takip işi; ledger'da "kanıtsız" etiketi durur.
 - P2.QA 1-11: ekran kilitli 30 dk, uygulamayı kapatma, açılışta başlatma, depolama izni geri alma, uçak modu, eski sürümden güncelleme, Cloudflare Access (onaylı/anonim), origin'e LAN'dan erişim, tek adres 8080, Windows tepsi/oturum açılışı. Liste ledger'daki "P2.QA manual checklist" bölümünde.
 - P3: İzleme ekranı Vivo'da ve Windows'ta; ekran kapanınca yoklama durmalı; dışa aktarma dosyasında gizli değer olmamalı.
 - P4: Veritabanı ekranı iki platformda (yedekle, geri yükle); disk dolu; eski kurulumdan güncelleme + geri alma; sunucu çalışırken geri yükleme davranışı; gerçek MySQL/MariaDB sunucusu (sürücüler var, denenmedi).
