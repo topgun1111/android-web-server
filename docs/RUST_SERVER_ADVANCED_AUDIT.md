@@ -42,7 +42,7 @@ Original phase numbering is deliberately preserved; delivery order is **1 → 2 
 |---|---|---|---|
 | 1 | P1 Rust HTTP foundation | Baseline captured | REVIEW — released in Advanced 0.2.0; emulator/CI evidence only, physical ARM64 and baseline p50/p95/RSS comparison outstanding |
 | 2 | P2 Reliability, security and hosting | P1 | IN PROGRESS — P2.1–P2.4 code released (0.2.x); P2.QA not done (see ledger 2026-12-19) |
-| 3 | P3 Observability and dashboard | P2 | NOT STARTED (only partial precursors: request timing sampling, persistent diagnostics in 0.2.3) |
+| 3 | P3 Observability and dashboard | P2 | IN PROGRESS — started out of order on owner instruction 2026-12-19 while P2.QA is open; P3.1 counters/snapshot in engine, no endpoint, no UI, no log files yet |
 | 4 | P6 Performance and protocol efficiency | P3 | REVIEW — implemented early as S1–S8 in `docs/SERVER_SPEEDUP_AUDIT.md` (owner-authorized, out of order); released in 0.2.6 |
 | 5 | P4 Databases | P6 | DEFERRED |
 | 6 | P5 Multi-site | P4 | DEFERRED |
@@ -214,6 +214,7 @@ Phone (Vivo, Advanced app, synthetic site only): 1) start server, lock screen 30
 Cloudflare (dummy site, never student data): 7) approved identity opens the page; 8) anonymous/incognito request is denied by Access; 9) direct hit on origin port from another LAN device fails unless LAN is opted in; 10) route points at one address on port 8080.
 Windows: 11) tray start/stop, launch at login, kill php-cgi and confirm recovery within budget, stop stays stopped.
 Gate: P2 closes when items 1–11 have dated evidence, a reviewer signs off, and the ledger shows no open P2.QA item.
+| 2026-12-19 | P3.1 telemetry core (out of order, owner-authorized) | Lead | 279acab | this commit | IN PROGRESS | `engine/src/telemetry/`: lock-free counters (status class, route kind, aborted, slow >=1 s, body bytes handed to hyper = after compression, not TCP-confirmed), RAII active-request guard (cannot go negative), fixed-bucket latency histogram, 60 s rolling p50/p95 (bucket upper bounds), versioned JSON snapshot (schema 1) with `null` = no data. Wired into `http::handle` and `BodyMeasurement`; `serve_listener_with_telemetry` is the public entry. No request path/query/cookie/IP stored. Tests: 4 unit (incl. 10k concurrent synthetic requests, bounded memory by construction) + fixed 8-request HTTP fixture. NOT done: control endpoint/IPC (lead must freeze transport; security-sensitive), worker utilization, restart reasons, log files (P3.2), Android/Windows UI (P3.3/P3.4), RSS measurement under 10k real requests, CI results. |
 
 Status vocabulary: NOT STARTED, IN PROGRESS, BLOCKED, REVIEW, VERIFIED, DEFERRED. Update only with actual evidence. Add new discoveries to the relevant phase and ledger rather than creating competing plans. The independent Advanced edition starts at 0.1.0 and now runs on the Rust engine (0.2.x). Next action: **close P2.QA** (list in the 2026-12-19 ledger row), then P3. Treat `docs/SERVER_SPEEDUP_AUDIT.md` as the detailed record of the early P6 work, not a competing plan. The P1.0 evidence section below is historical.
 

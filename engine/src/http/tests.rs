@@ -883,3 +883,62 @@ async fn site_folder_vanishing_is_survived_and_recovers() {
     );
     s.shutdown().await.unwrap();
 }
+
+/// P3.1: sabit bir istek setinde sayaçlar doğru, aktif istek sıfıra döner, JSON içerik sızdırmaz.
+#[tokio::test]
+async fn telemetry_counts_a_fixed_request_set() {
+    let telemetry = crate::telemetry::Telemetry::new();
+    let mut s = Server::start_full(
+        "telemetry",
+        |_| {},
+        false,
+        Tuning {
+            telemetry: telemetry.clone(),
+            ..Tuning::default()
+        },
+    )
+    .await;
+    assert_eq!(telemetry.snapshot().p95_ms, None);
+    let plan = [
+        ("GET", "/style.css", 200),
+        ("GET", "/style.css", 200),
+        ("GET", "/index.php", 200),
+        ("GET", "/portal.php", 200),
+        ("GET", "/nope.txt", 404),
+        ("TRACE", "/index.php", 405),
+        ("GET", "/bad.php", 502),
+        ("GET", "/slow.php", 200),
+    ];
+    for (method, target, want) in plan {
+        assert_eq!(req(s.addr, method, target).await.status, want, "{target}");
+    }
+    let mut snapshot = telemetry.snapshot();
+    for _ in 0..50 {
+        if snapshot.requests_finished == plan.len() as u64 && snapshot.active_requests == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        snapshot = telemetry.snapshot();
+    }
+    assert_eq!(snapshot.requests_started, plan.len() as u64);
+    assert_eq!(snapshot.requests_finished, plan.len() as u64);
+    assert_eq!(snapshot.active_requests, 0);
+    assert_eq!(
+        (
+            snapshot.status_2xx,
+            snapshot.status_4xx,
+            snapshot.status_5xx
+        ),
+        (5, 2, 1)
+    );
+    assert_eq!(snapshot.kind_static, 2);
+    assert_eq!(snapshot.kind_portal, 1);
+    assert_eq!(snapshot.kind_php, 3);
+    assert_eq!(snapshot.kind_other, 2, "404 ve 405 'other' sayılır");
+    assert_eq!(snapshot.slow, 1, "yalnızca slow.php >= 1 sn");
+    assert!(snapshot.body_bytes_handed >= 2 * b"body{color:red}".len() as u64);
+    assert_eq!(snapshot.dropped_samples, 0);
+    let json = snapshot.to_json();
+    assert!(!json.contains("style.css") && !json.contains("index.php"));
+    s.shutdown().await.unwrap();
+}

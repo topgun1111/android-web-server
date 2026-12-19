@@ -4,6 +4,7 @@ pub mod php;
 pub mod routes;
 pub mod status;
 pub mod supervisor;
+pub mod telemetry;
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};

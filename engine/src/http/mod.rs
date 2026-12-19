@@ -5,6 +5,7 @@
 use crate::config::ServerConfig;
 use crate::php::{PhpBackend, PhpBody, PhpError, PhpRequest, PhpStreamResponse};
 use crate::routes::{self, Route};
+use crate::telemetry::{ActiveGuard, Kind, Telemetry};
 use bytes::{Bytes, BytesMut};
 use http_body_util::{BodyExt, Limited};
 use hyper::body::{Body, Frame, Incoming, SizeHint};
@@ -61,6 +62,7 @@ pub(crate) struct Tuning {
     pub header_read_timeout: Duration,
     pub write_stall_timeout: Duration,
     pub max_connections_per_ip: usize,
+    pub telemetry: Arc<Telemetry>,
 }
 
 impl Default for Tuning {
@@ -69,6 +71,7 @@ impl Default for Tuning {
             header_read_timeout: HEADER_READ_TIMEOUT,
             write_stall_timeout: WRITE_STALL_TIMEOUT,
             max_connections_per_ip: MAX_CONNECTIONS_PER_IP,
+            telemetry: Telemetry::new(),
         }
     }
 }
@@ -96,6 +99,21 @@ pub async fn serve_listener(
     shutdown: impl Future<Output = ()> + Send,
 ) -> io::Result<()> {
     serve_tuned(listener, config, php, shutdown, Tuning::default()).await
+}
+
+/// [`serve_listener`] plus a caller-owned [`Telemetry`] (P3.1): read `telemetry.snapshot()` anytime.
+pub async fn serve_listener_with_telemetry(
+    listener: TcpListener,
+    config: ServerConfig,
+    php: Arc<dyn PhpBackend>,
+    shutdown: impl Future<Output = ()> + Send,
+    telemetry: Arc<Telemetry>,
+) -> io::Result<()> {
+    let tuning = Tuning {
+        telemetry,
+        ..Tuning::default()
+    };
+    serve_tuned(listener, config, php, shutdown, tuning).await
 }
 
 pub(crate) async fn serve_tuned(
@@ -268,17 +286,26 @@ async fn handle(
     local: SocketAddr,
 ) -> Response<ResBody> {
     let started = Instant::now();
+    let active = state.tuning.telemetry.begin();
     let config = &state.config;
     // TRACE yansıtma saldırıları, CONNECT vekil tüneli: hiçbir zaman desteklenmez.
     if matches!(*request.method(), Method::TRACE | Method::CONNECT) {
-        return finish(text(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed"));
+        return record_other(
+            state,
+            started,
+            finish(text(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed")),
+        );
     }
     let target_len = request
         .uri()
         .path_and_query()
         .map_or(0, |pq| pq.as_str().len());
     if target_len > MAX_REQUEST_TARGET {
-        return finish(text(StatusCode::URI_TOO_LONG, "URI too long"));
+        return record_other(
+            state,
+            started,
+            finish(text(StatusCode::URI_TOO_LONG, "URI too long")),
+        );
     }
     let path = request.uri().path().to_owned();
     // Yol çözümleme dosya sistemi çağrıları yapar (realpath/stat); Android'in paylaşılan
@@ -300,7 +327,7 @@ async fn handle(
             response
                 .headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            return finish(response);
+            return record_other(state, started, finish(response));
         }
         let root = state.root.clone();
         let windows = config.windows_paths;
@@ -314,7 +341,13 @@ async fn handle(
         Route::Php { .. } => "php",
         Route::Static { .. } => "static",
         // router.php 404 için kayıt yazmaz.
-        Route::NotFound | Route::Check => return finish(text(StatusCode::NOT_FOUND, "Not found")),
+        Route::NotFound | Route::Check => {
+            return record_other(
+                state,
+                started,
+                finish(text(StatusCode::NOT_FOUND, "Not found")),
+            )
+        }
     };
     let method = match *request.method() {
         Method::GET => "GET",
@@ -358,7 +391,21 @@ async fn handle(
             id,
             status,
             complete,
+            telemetry: state.tuning.telemetry.clone(),
+            _active: active,
         },
+    );
+    response
+}
+
+/// İçerik sunmayan erken yanıtlar (reddedilen yöntem, 404, kontrol ucu) telemetriye `Other` olarak girer.
+fn record_other(state: &State, started: Instant, response: Response<ResBody>) -> Response<ResBody> {
+    state.tuning.telemetry.finish(
+        Kind::Other,
+        response.status().as_u16(),
+        0,
+        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        true,
     );
     response
 }
@@ -937,10 +984,26 @@ pub struct BodyMeasurement {
     id: String,
     status: u16,
     complete: bool,
+    telemetry: Arc<Telemetry>,
+    /// Gövde bitene/bırakılana kadar aktif istek sayısını tutar.
+    _active: ActiveGuard,
 }
 
 impl Drop for BodyMeasurement {
     fn drop(&mut self) {
+        let kind = match self.kind {
+            "static" => Kind::Static,
+            "portal" => Kind::Portal,
+            "php" => Kind::Php,
+            _ => Kind::Other,
+        };
+        self.telemetry.finish(
+            kind,
+            self.status,
+            self.bytes,
+            u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            self.complete,
+        );
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let count = COUNT.fetch_add(1, Ordering::Relaxed);
         if self.kind != "static" || count.is_multiple_of(16) || self.status >= 500 {
