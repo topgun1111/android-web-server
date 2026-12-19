@@ -324,6 +324,21 @@ async fn handle(
             finish(text(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed")),
         );
     }
+    // P5.2: Host'a bağlı sitede başka bir Host adıyla gelen istek (yanlış yönlendirme) reddedilir.
+    if let Some(allowed) = &config.allowed_host {
+        let host = request
+            .headers()
+            .get(header::HOST)
+            .and_then(|value| value.to_str().ok());
+        if !crate::sites::host_allowed(allowed, host) {
+            return record_other(
+                state,
+                started,
+                method,
+                finish(text(StatusCode::MISDIRECTED_REQUEST, "Wrong host")),
+            );
+        }
+    }
     let target_len = request
         .uri()
         .path_and_query()

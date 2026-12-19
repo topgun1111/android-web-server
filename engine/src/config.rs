@@ -60,4 +60,7 @@ pub struct ServerConfig {
     /// arkasındaki loopback dinleyici içindir; o zaman da yalnızca TCP eşi loopback ise başlıklar
     /// korunur ve PHP'nin REMOTE_ADDR'ı CF-Connecting-IP'den alınır.
     pub trusted_proxy_headers: bool,
+    /// P5.2: doluysa yalnızca bu Host adı (ve IP/localhost adresleri) kabul edilir; diğerleri 421.
+    /// `None` = Host denetimi yok (tek site, eski davranış).
+    pub allowed_host: Option<String>,
 }

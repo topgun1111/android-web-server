@@ -116,6 +116,7 @@ async fn rust_http_to_real_php_cgi() {
         windows_paths: cfg!(windows),
         limits,
         trusted_proxy_headers: false,
+        allowed_host: None,
     };
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(serve_listener(listener, config, Arc::new(pool), async {

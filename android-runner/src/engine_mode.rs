@@ -51,6 +51,8 @@ pub struct Options {
     pub state_dir: Option<PathBuf>,
     /// P4: SQLite klasörü (host yolu; PRoot içinde /db). Site klasörünün dışında olmalı.
     pub db_dir: Option<PathBuf>,
+    /// P5: Host'a bağlı site; başka Host adları 421 alır (IP/localhost serbest).
+    pub allowed_host: Option<String>,
     pub command: Vec<OsString>,
 }
 
@@ -67,6 +69,7 @@ pub fn parse(args: Vec<OsString>) -> io::Result<Options> {
     let mut fpm_pid = None;
     let mut state_dir = None;
     let mut db_dir = None;
+    let mut allowed_host = None;
     let mut workers = 4;
     let mut threads = 2;
     let mut verify_opcache = false;
@@ -113,6 +116,13 @@ pub fn parse(args: Vec<OsString>) -> io::Result<Options> {
             "--fpm-pid" => fpm_pid = Some(PathBuf::from(value)),
             "--state-dir" => state_dir = Some(PathBuf::from(value)),
             "--db-dir" => db_dir = Some(PathBuf::from(value)),
+            "--allowed-host" => {
+                let host = text()?;
+                if !web_server_engine::sites::valid_host(&host) {
+                    return Err(invalid("--allowed-host must be a lowercase host name"));
+                }
+                allowed_host = Some(host);
+            }
             "--workers" => {
                 workers = text()?
                     .parse()
@@ -155,6 +165,7 @@ pub fn parse(args: Vec<OsString>) -> io::Result<Options> {
         exit_on_stdin_eof,
         state_dir,
         db_dir,
+        allowed_host,
         command,
     })
 }
@@ -230,6 +241,7 @@ pub async fn serve(
         windows_paths: false,
         limits,
         trusted_proxy_headers: false,
+        allowed_host: options.allowed_host.clone(),
     };
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     // P4: veritabanı klasörü site dışında mı? Değilse uyarı verilir (PHP yine de /db'yi görür).
@@ -782,6 +794,7 @@ mod tests {
                 verify_opcache: false,
                 exit_on_stdin_eof: false,
                 state_dir: None,
+                allowed_host: None,
                 db_dir: None,
                 command,
             }

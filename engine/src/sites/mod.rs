@@ -3,11 +3,15 @@
 //! * Her sitenin kalıcı, değişmeyen bir kimliği (`SiteId`) vardır; ad değişse de kimlik aynı kalır.
 //! * Yapılandırma sürümlü bir metin dosyasıdır (`sites.tsv`); yazma atomiktir (geçici dosya +
 //!   fsync + yer değiştirme) ve bir önceki sürüm `.bak` olarak saklanır. Bozuk dosyada `.bak` denenir.
-//! * Host/port doğrulaması burada yapılır: aynı (host, port) iki kez olamaz; bir portta
-//!   host'suz site en çok bir tane olabilir; bilinmeyen Host reddedilir, yalnızca AÇIKÇA
-//!   seçilmiş varsayılan site (`default`) eşleşmeyen isteği alır.
-//! * Mevcut tek site veri taşınmadan `migrate_single` ile `main` kimliğine çevrilir.
-//! * Çalışma zamanı (işçi havuzu, günlük, oturum ayrımı) P5.2'nin işidir.
+//! * Her site AYRI bir süreçtir (kendi portu, PHP işçileri, durum/günlük/veritabanı klasörü).
+//!   Bu yüzden bir site çökerse ya da durdurulursa diğerleri etkilenmez ve oturum/çerez/günlük
+//!   karışmaz. Port başına en çok bir site olabilir; Host adı verilmişse süreç yalnızca o adı
+//!   (ve IP/localhost) kabul eder, diğerlerine 421 döner (`host_allowed`).
+//! * Mevcut tek site veri taşınmadan `migrate_single` ile `main` kimliğine çevrilir; `main`
+//!   eski klasörlerini aynen kullanır, yalnızca yeni siteler `plan::site_paths` klasörlerini alır.
+//! * Arayüzlerin kullandığı komut satırı: `cli` (runner `--sites`).
+pub mod cli;
+pub mod plan;
 #[cfg(test)]
 mod tests;
 
@@ -74,16 +78,6 @@ pub struct SiteConfig {
     pub default: Option<String>,
 }
 
-/// İstek eşleştirme sonucu.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Resolved<'a> {
-    Site(&'a Site),
-    /// Host/port hiçbir siteye uymuyor ve açık varsayılan yok: 421/404 verilir.
-    Unknown,
-    /// Site var ama kapalı.
-    Disabled(&'a Site),
-}
-
 /// `Host` başlığını (port olabilir) küçük harfe ve düz ada çevirir. Geçersizse `None`.
 pub fn normalize_host_header(value: &str) -> Option<String> {
     let value = value.trim();
@@ -97,6 +91,25 @@ pub fn normalize_host_header(value: &str) -> Option<String> {
     };
     let name = name.trim_end_matches('.').to_ascii_lowercase();
     valid_host(&name).then_some(name)
+}
+
+/// Host'a bağlı bir sitenin isteği kabul kuralı. Kabul: yapılandırılmış ad, `localhost`, IPv4/IPv6
+/// adresi (aynı ağdan veya yerelden doğrudan erişim). Host başlığı yoksa ya da geçersizse RED.
+/// Bu bir güvenlik sınırı değil, yanlış yönlendirmeyi yakalayan denetimdir: siteler zaten ayrı
+/// portlarda ve ayrı süreçlerde çalışır.
+pub fn host_allowed(allowed: &str, header: Option<&str>) -> bool {
+    let Some(value) = header.map(str::trim) else {
+        return false;
+    };
+    if value.starts_with('[') {
+        return value.contains(']'); // IPv6 adresi
+    }
+    match normalize_host_header(value) {
+        Some(name) => {
+            name == allowed || name == "localhost" || name.parse::<std::net::Ipv4Addr>().is_ok()
+        }
+        None => false,
+    }
 }
 
 impl SiteConfig {
@@ -133,8 +146,7 @@ impl SiteConfig {
             return Err(invalid(format!("at most {MAX_SITES} sites")));
         }
         let mut ids = HashSet::new();
-        let mut host_ports = HashSet::new();
-        let mut hostless_ports = HashSet::new();
+        let mut ports = HashSet::new();
         for site in &self.sites {
             if !valid_id(&site.id) {
                 return Err(invalid(format!("invalid site id: {}", site.id)));
@@ -155,26 +167,16 @@ impl SiteConfig {
             if site.port == 0 {
                 return Err(invalid(format!("port must be nonzero for {}", site.id)));
             }
-            match &site.host {
-                Some(host) => {
-                    if !valid_host(host) {
-                        return Err(invalid(format!("invalid host for {}: {host}", site.id)));
-                    }
-                    if !host_ports.insert((host.as_str(), site.port)) {
-                        return Err(invalid(format!(
-                            "host {host} already used on port {}",
-                            site.port
-                        )));
-                    }
+            if let Some(host) = &site.host {
+                if !valid_host(host) {
+                    return Err(invalid(format!("invalid host for {}: {host}", site.id)));
                 }
-                None => {
-                    if !hostless_ports.insert(site.port) {
-                        return Err(invalid(format!(
-                            "port {} already has a site without a host name",
-                            site.port
-                        )));
-                    }
-                }
+            }
+            if !ports.insert(site.port) {
+                return Err(invalid(format!(
+                    "port {} is already used by another site",
+                    site.port
+                )));
             }
         }
         // Aynı klasör iki siteye verilemez (oturum/günlük/veri karışmasın).
@@ -194,44 +196,6 @@ impl SiteConfig {
             }
         }
         Ok(())
-    }
-
-    /// İsteği siteye eşler. `host` zaten `normalize_host_header` çıktısıdır (yoksa `None`).
-    /// Sıra: (host+port) tam eşleşme → host'suz site (yalnız port) → açık varsayılan → Unknown.
-    /// Varsayılan yalnızca KENDİ portundaki istekler için geçerlidir.
-    pub fn resolve<'a>(&'a self, host: Option<&str>, port: u16) -> Resolved<'a> {
-        let wrap = |site: &'a Site| {
-            if site.enabled {
-                Resolved::Site(site)
-            } else {
-                Resolved::Disabled(site)
-            }
-        };
-        if let Some(host) = host {
-            if let Some(site) = self
-                .sites
-                .iter()
-                .find(|s| s.port == port && s.host.as_deref() == Some(host))
-            {
-                return wrap(site);
-            }
-        }
-        if let Some(site) = self
-            .sites
-            .iter()
-            .find(|s| s.port == port && s.host.is_none())
-        {
-            return wrap(site);
-        }
-        if let Some(site) = self
-            .default
-            .as_deref()
-            .and_then(|id| self.get(id))
-            .filter(|s| s.port == port)
-        {
-            return wrap(site);
-        }
-        Resolved::Unknown
     }
 
     /// Dinlenmesi gereken benzersiz portlar (yalnız açık siteler), sıralı.

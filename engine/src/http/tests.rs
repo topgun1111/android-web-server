@@ -86,11 +86,33 @@ impl Server {
         Self::start_full(name, tune, false, Tuning::default()).await
     }
 
+    /// P5: Host'a bağlı site.
+    async fn start_host(name: &str, host: &str) -> Self {
+        Self::start_inner(
+            name,
+            |_| {},
+            false,
+            Tuning::default(),
+            Some(host.to_owned()),
+        )
+        .await
+    }
+
     async fn start_full(
         name: &str,
         tune: impl FnOnce(&mut Limits),
         trusted_proxy_headers: bool,
         tuning: Tuning,
+    ) -> Self {
+        Self::start_inner(name, tune, trusted_proxy_headers, tuning, None).await
+    }
+
+    async fn start_inner(
+        name: &str,
+        tune: impl FnOnce(&mut Limits),
+        trusted_proxy_headers: bool,
+        tuning: Tuning,
+        allowed_host: Option<String>,
     ) -> Self {
         let dir = std::env::temp_dir().join(format!("http-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -132,6 +154,7 @@ impl Server {
             windows_paths: false,
             limits,
             trusted_proxy_headers,
+            allowed_host,
         };
         let (tx, rx) = oneshot::channel();
         let task = tokio::spawn(serve_tuned(
@@ -762,6 +785,7 @@ async fn per_ip_cap_skips_loopback_and_limits_others() {
             windows_paths: false,
             limits: Limits::default(),
             trusted_proxy_headers: false,
+            allowed_host: None,
         },
         php: Arc::new(FakePhp),
         tuning: Tuning {
@@ -1171,4 +1195,37 @@ async fn observed_load_counts_match_and_nothing_stalls() {
     s.shutdown().await.unwrap();
     drop(sink);
     let _ = fs::remove_dir_all(logs);
+}
+
+/// P5: Host'a bağlı site yanlış Host adını 421 ile reddeder; doğru ad, IP ve localhost geçer.
+#[tokio::test]
+async fn host_bound_site_rejects_wrong_host() {
+    let mut s = Server::start_host("hostbound", "a.example").await;
+    let get = |host: &str| {
+        format!("GET /style.css HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+    };
+    assert_eq!(raw(s.addr, get("a.example").as_bytes()).await.status, 200);
+    assert_eq!(
+        raw(s.addr, get("A.Example:8080").as_bytes()).await.status,
+        200
+    );
+    assert_eq!(
+        raw(s.addr, get("127.0.0.1:8080").as_bytes()).await.status,
+        200
+    );
+    assert_eq!(raw(s.addr, get("localhost").as_bytes()).await.status, 200);
+    assert_eq!(raw(s.addr, get("[::1]:8080").as_bytes()).await.status, 200);
+    for wrong in ["b.example", "a.example.evil.com", "evil.com:8080"] {
+        let reply = raw(s.addr, get(wrong).as_bytes()).await;
+        assert_eq!(reply.status, 421, "{wrong}");
+        assert!(!reply.text().contains("color:red"), "no content leaks");
+    }
+    // PHP yolu da aynı denetimden geçer (PHP'ye hiç ulaşmaz).
+    let php = raw(
+        s.addr,
+        b"GET /index.php HTTP/1.1\r\nHost: b.example\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(php.status, 421);
+    s.shutdown().await.unwrap();
 }

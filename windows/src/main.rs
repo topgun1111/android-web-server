@@ -52,6 +52,8 @@ struct Options {
     legacy: bool,
     /// P3: `RWS_STATE_DIR` ortam değişkeni (logs/, telemetry.json); yoksa gözlem kapalı.
     state_dir: Option<PathBuf>,
+    /// P5: `RWS_ALLOWED_HOST` — doluysa yalnızca bu Host adı (ve IP/localhost) kabul edilir.
+    allowed_host: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -72,6 +74,18 @@ fn main() -> ExitCode {
     if raw.next().is_some_and(|first| first == "--db") {
         let args: Vec<String> = raw.map(|a| a.to_string_lossy().into_owned()).collect();
         return match web_server_engine::database::cli::run(&args, &mut io::stdout().lock()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Error: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    // P5: `--sites <ayar-klasörü> init|list|add|edit|enable|disable|remove|paths|port ...`.
+    let mut raw = env::args_os().skip(1);
+    if raw.next().is_some_and(|first| first == "--sites") {
+        let args: Vec<String> = raw.map(|a| a.to_string_lossy().into_owned()).collect();
+        return match web_server_engine::sites::cli::run(&args, &mut io::stdout().lock()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("Error: {error}");
@@ -141,6 +155,9 @@ fn parse(args: Vec<OsString>) -> Result<Options, Box<dyn std::error::Error>> {
         state_dir: env::var_os("RWS_STATE_DIR")
             .filter(|dir| !dir.is_empty())
             .map(PathBuf::from),
+        allowed_host: env::var("RWS_ALLOWED_HOST")
+            .ok()
+            .filter(|host| web_server_engine::sites::valid_host(host)),
     })
 }
 
@@ -379,6 +396,7 @@ async fn prepare(options: &Options) -> Result<Started, Startup> {
         windows_paths: true,
         limits,
         trusted_proxy_headers: false,
+        allowed_host: options.allowed_host.clone(),
     };
     Ok(Started {
         listener,
@@ -505,6 +523,14 @@ fn worker_command(php_cgi: &Path, site: &Path, address: SocketAddr) -> io::Resul
         .env("PHP_FCGI_MAX_REQUESTS", "0")
         .current_dir(site);
     php_settings(&mut command, php_cgi);
+    // P5: her site kendi oturum klasörünü kullanır (RWS_SESSION_DIR); yoksa PHP varsayılanı.
+    if let Some(dir) = env::var_os("RWS_SESSION_DIR").filter(|d| !d.is_empty()) {
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let mut setting = OsString::from("session.save_path=");
+            setting.push(&dir);
+            command.arg("-d").arg(setting);
+        }
+    }
     // Windows OPcache aynı cache_id'yi kullanan süreçler arasında paylaşılan belleği yeniden
     // bağlamaya çalışır; yeni/yeniden başlatılan php-cgi farklı adrese düşünce 0xc0000005 ile
     // çöküyordu (CI 50384810330). Her işçiye ayrı, benzersiz bir önbellek: paylaşım yok, çökme yok.
@@ -766,6 +792,7 @@ mod tests {
                     bind: Ipv4Addr::LOCALHOST,
                     legacy: false,
                     state_dir: None,
+                    allowed_host: None,
                 }
             }
         }
@@ -845,6 +872,7 @@ mod tests {
                 windows_paths: false,
                 limits,
                 trusted_proxy_headers: false,
+                allowed_host: None,
             };
             tokio::spawn(serve_listener(
                 listener,
