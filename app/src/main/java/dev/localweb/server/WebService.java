@@ -136,6 +136,8 @@ public final class WebService extends Service {
         status = "Sunucu hazır: http://127.0.0.1:" + port;
         Diagnostics.add(recovered ? "PHP yeniden hazır" : "PHP dinlemeye başladı");
         notifyStatus(status);
+        // P5: ek siteler ana sunucu hazır olunca başlar; hata ana siteyi etkilemez.
+        ExtraSites.startEnabled(this);
     }
 
     /** Motor modu çıkış kodları: engine/src/status.rs içindeki sözleşme. */
@@ -183,6 +185,7 @@ public final class WebService extends Service {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } finally {
+            ExtraSites.stopAll(this);
             TunnelManager.stop();
             synchronized (this) {
                 // Clean up workers even if the parent exits unexpectedly.
@@ -366,6 +369,11 @@ public final class WebService extends Service {
     static File databaseDir(android.content.Context context) { return new File(context.getFilesDir(), "databases"); }
 
     private static void writeFpmConfig(File dir, PerformanceProfile profile) throws IOException {
+        writeFpmConfig(dir, profile, "/" + ENGINE_DIR, "/tmp/sessions");
+    }
+
+    /** P5: ek siteler için aynı yapılandırma; motor klasörü ve oturum klasörü (PRoot içi yollar) site başınadır. */
+    static void writeFpmConfig(File dir, PerformanceProfile profile, String guest, String sessionPath) throws IOException {
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("PHP-FPM klasörü oluşturulamadı");
         try {
             android.system.Os.chmod(dir.getPath(), 0700);
@@ -374,7 +382,6 @@ public final class WebService extends Service {
         }
         new File(dir, "fpm.sock").delete();
         new File(dir, "fpm-error.log").delete();
-        String guest = "/" + ENGINE_DIR;
         String config = "[global]\n"
                 + "daemonize = no\n"
                 // PRoot içinde /proc/self/fd/2 yeniden açılamıyor; günlük dosyaya yazılır.
@@ -397,7 +404,7 @@ public final class WebService extends Service {
                 + "env[RWS_DB_DIR] = /db\n"
                 + "security.limit_extensions = .php\n"
                 + "php_admin_flag[display_errors] = off\n"
-                + "php_value[session.save_path] = /tmp/sessions\n"
+                + "php_value[session.save_path] = " + sessionPath + "\n"
                 // Eski php -S (CLI) gibi süre sınırı yok; üst sınır request_terminate_timeout.
                 + "php_value[max_execution_time] = 0\n";
         // Probe lives in the private runtime, outside the document root. The runner calls
@@ -461,6 +468,7 @@ public final class WebService extends Service {
         cancelled = true;
         if (running == this) running = null;
         releaseCpuWakeLock();
+        ExtraSites.stopAll(this);
         TunnelManager.stop();
         Diagnostics.add("Sunucu hizmeti durdu");
         ready = false;

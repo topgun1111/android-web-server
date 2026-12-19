@@ -106,6 +106,7 @@ internal sealed partial class ServerWindow : Form
         FormClosed += delegate { restartPending = false; SaveSettings(); };
         AddWorkspaceMenu();
         AddHostingMenu();
+        AddSitesHooks();
         AddPortableSettingsMenu();
         AddUpdateMenu();
         UpdateControls();
@@ -239,6 +240,7 @@ internal sealed partial class ServerWindow : Form
                 if (current != server || changing || current.HasExited) return;
                 ready = response.IsSuccessStatusCode && response.Headers.Contains("X-Android-Web-Server");
                 UpdateControls();
+                if (ready) StartExtraSitesAsync(); // ek siteler (varsa); ana siteyi etkilemez
             }
         }
         catch (HttpRequestException) { }
@@ -258,6 +260,7 @@ internal sealed partial class ServerWindow : Form
         stopRequested = true;
         UpdateControls();
         StopTunnel();
+        await StopExtraSitesAsync();
         var current = server;
         try
         {
@@ -278,6 +281,7 @@ internal sealed partial class ServerWindow : Form
     {
         StopTunnel();
         Record("PHP kapandı");
+        try { extras.StopAll(); } catch (Exception) { } // ek siteler ana siteyle birlikte durur
         monitor.Stop();
         server.Dispose();
         server = null;
