@@ -67,6 +67,18 @@ fn main() -> ExitCode {
             }
         };
     }
+    // P4: `--db <db-dir> list|check|backup|restore ...` arayüzün veritabanı komutudur.
+    let mut raw = env::args_os().skip(1);
+    if raw.next().is_some_and(|first| first == "--db") {
+        let args: Vec<String> = raw.map(|a| a.to_string_lossy().into_owned()).collect();
+        return match web_server_engine::database::cli::run(&args, &mut io::stdout().lock()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Error: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let options = match parse(env::args_os().skip(1).collect()) {
         Ok(options) => options,
         Err(error) => {
@@ -74,6 +86,18 @@ fn main() -> ExitCode {
             return ExitCode::from(exit::STARTUP_ERROR);
         }
     };
+    // P4: RWS_DB_DIR (SQLite klasörü) site dışında değilse PHP'ye verilmez. php-cgi işçileri bu
+    // ortamı miras alır; PHP sayfaları getenv('RWS_DB_DIR') ile yolu okur.
+    if let Some(dir) = env::var_os(web_server_engine::database::ENV_DIR).filter(|d| !d.is_empty()) {
+        match web_server_engine::database::prepare(Path::new(&dir), &options.site) {
+            // Ortam değişkeni olduğu gibi kalır: kanonik Windows yolu `\\?\` önekli olur, SQLite/PHP sevmez.
+            Ok(_) => {}
+            Err(error) => {
+                eprintln!("Warning: database folder disabled: {error}");
+                env::remove_var(web_server_engine::database::ENV_DIR);
+            }
+        }
+    }
     // Alt süreçlerden önce: çalıştırıcı nasıl biterse bitsin PHP işçileri de kapanır.
     if let Err(error) = job::kill_children_with_runner() {
         eprintln!("Warning: PHP process cleanup job unavailable: {error}");

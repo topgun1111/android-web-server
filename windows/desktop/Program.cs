@@ -179,6 +179,9 @@ internal sealed partial class ServerWindow : Form
             Directory.CreateDirectory(runtimeTemp);
             // P3: günlük + telemetri klasörü (site klasörünün dışında; çalıştırıcı site içindeyse reddeder).
             start.EnvironmentVariables["RWS_STATE_DIR"] = StateDirectory;
+            // P4: SQLite klasörü (site dışında, kullanıcı verisi altında); PHP getenv('RWS_DB_DIR') ile okur.
+            Directory.CreateDirectory(DatabaseDirectory);
+            start.EnvironmentVariables["RWS_DB_DIR"] = DatabaseDirectory;
             start.EnvironmentVariables["TEMP"] = runtimeTemp;
             start.EnvironmentVariables["TMP"] = runtimeTemp;
             var started = Process.Start(start);

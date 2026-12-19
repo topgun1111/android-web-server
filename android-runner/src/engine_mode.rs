@@ -49,6 +49,8 @@ pub struct Options {
     pub exit_on_stdin_eof: bool,
     /// P3: uygulama-özel durum klasörü (logs/, telemetry.json). Site klasörünün dışında olmalı.
     pub state_dir: Option<PathBuf>,
+    /// P4: SQLite klasörü (host yolu; PRoot içinde /db). Site klasörünün dışında olmalı.
+    pub db_dir: Option<PathBuf>,
     pub command: Vec<OsString>,
 }
 
@@ -64,6 +66,7 @@ pub fn parse(args: Vec<OsString>) -> io::Result<Options> {
     let mut fpm_log = None;
     let mut fpm_pid = None;
     let mut state_dir = None;
+    let mut db_dir = None;
     let mut workers = 4;
     let mut threads = 2;
     let mut verify_opcache = false;
@@ -109,6 +112,7 @@ pub fn parse(args: Vec<OsString>) -> io::Result<Options> {
             "--fpm-log" => fpm_log = Some(PathBuf::from(value)),
             "--fpm-pid" => fpm_pid = Some(PathBuf::from(value)),
             "--state-dir" => state_dir = Some(PathBuf::from(value)),
+            "--db-dir" => db_dir = Some(PathBuf::from(value)),
             "--workers" => {
                 workers = text()?
                     .parse()
@@ -150,6 +154,7 @@ pub fn parse(args: Vec<OsString>) -> io::Result<Options> {
         verify_opcache,
         exit_on_stdin_eof,
         state_dir,
+        db_dir,
         command,
     })
 }
@@ -227,6 +232,13 @@ pub async fn serve(
         trusted_proxy_headers: false,
     };
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    // P4: veritabanı klasörü site dışında mı? Değilse uyarı verilir (PHP yine de /db'yi görür).
+    if let Some(dir) = options.db_dir.as_ref() {
+        match web_server_engine::database::prepare(dir, &config.document_root) {
+            Ok(_) => eprintln!("AWS_RUST_ENGINE=database folder ready"),
+            Err(error) => eprintln!("AWS_RUST_ENGINE=database folder problem: {error}"),
+        }
+    }
     // P3: log + telemetri. Kurulamazsa sunucu gözlemsiz devam eder (yalnızca uyarı).
     let observed = options.state_dir.as_ref().and_then(|dir| {
         observe::start(dir, &config.document_root)
@@ -770,6 +782,7 @@ mod tests {
                 verify_opcache: false,
                 exit_on_stdin_eof: false,
                 state_dir: None,
+                db_dir: None,
                 command,
             }
         }

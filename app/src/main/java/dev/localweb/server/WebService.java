@@ -211,9 +211,13 @@ public final class WebService extends Service {
         Diagnostics.add("Yerel port seçildi: " + port);
         String libs = getApplicationInfo().nativeLibraryDir;
         File runtime = RuntimeFiles.runtime(this);
+        // P4: SQLite dosyaları uygulamaya özel klasörde (site dışında, web'den indirilemez); PRoot içinde /db.
+        File dbDir = databaseDir(this);
+        if (!dbDir.isDirectory()) dbDir.mkdirs();
+        try { android.system.Os.chmod(dbDir.getPath(), 0700); } catch (android.system.ErrnoException ignored) { }
         List<String> proot = Arrays.asList(libs + "/libproot.so", "-0", "--kill-on-exit",
                 "-r", runtime.getPath(), "-w", "/site",
-                "-b", "/dev", "-b", "/proc", "-b", site.getPath()+":/site");
+                "-b", "/dev", "-b", "/proc", "-b", site.getPath()+":/site", "-b", dbDir.getPath()+":/db");
         File engineDir = new File(runtime, ENGINE_DIR);
         File socket = new File(engineDir, "fpm.sock");
         engine = !getSharedPreferences("server", MODE_PRIVATE).getBoolean("legacyPhpServer", false);
@@ -234,6 +238,7 @@ public final class WebService extends Service {
                     "--fpm-socket", socket.getPath(), "--fpm-log", new File(engineDir, "fpm-error.log").getPath(),
                     "--fpm-pid", new File(engineDir, "fpm.pid").getPath(),
                     "--state-dir", MonitorScreen.stateDir(this).getPath(),
+                    "--db-dir", dbDir.getPath(),
                     "--workers", String.valueOf(profile.phpWorkers),
                     "--threads", String.valueOf(profile.rustThreads),
                     "--verify-opcache", "--exit-on-stdin-eof", "--"));
@@ -357,6 +362,9 @@ public final class WebService extends Service {
     }
 
     /** Her başlatmada yeniden yazılır; eski soket ve günlük silinir. */
+    /** P4: SQLite klasörü (uygulamaya özel; site klasörünün dışında). */
+    static File databaseDir(android.content.Context context) { return new File(context.getFilesDir(), "databases"); }
+
     private static void writeFpmConfig(File dir, PerformanceProfile profile) throws IOException {
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("PHP-FPM klasörü oluşturulamadı");
         try {
@@ -385,6 +393,8 @@ public final class WebService extends Service {
                 + "request_terminate_timeout = 120s\n"
                 + "catch_workers_output = yes\n"
                 + "clear_env = yes\n"
+                // P4: PHP sayfaları getenv('RWS_DB_DIR') ile SQLite klasörünü bulur.
+                + "env[RWS_DB_DIR] = /db\n"
                 + "security.limit_extensions = .php\n"
                 + "php_admin_flag[display_errors] = off\n"
                 + "php_value[session.save_path] = /tmp/sessions\n"

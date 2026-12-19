@@ -65,6 +65,49 @@ def check_observability(executable, state_dir):
     assert "READY" in service, service
 
 
+DB_PAGE = (
+    "<?php $dir = getenv('RWS_DB_DIR');\n"
+    "if (!$dir) { http_response_code(500); echo 'no-dir'; exit; }\n"
+    "$db = new PDO('sqlite:' . $dir . DIRECTORY_SEPARATOR . 'smoke.sqlite');\n"
+    "$db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);\n"
+    "$db->exec('PRAGMA busy_timeout=5000');\n"
+    "$db->exec('PRAGMA journal_mode=WAL');\n"
+    "$db->exec('CREATE TABLE IF NOT EXISTS n(id INTEGER PRIMARY KEY, v TEXT)');\n"
+    "$db->exec(\"INSERT INTO n(v) VALUES('x')\");\n"
+    "echo $db->query('SELECT count(*) FROM n')->fetchColumn();\n"
+)
+
+
+def check_database(executable, address, db_dir, root):
+    """P4: PDO SQLite CRUD (dört php-cgi işçisi eşzamanlı yazar), dosya web'den görünmez, --db komutları."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def hit(_):
+        with build_opener().open(address + "db.php", timeout=15) as response:
+            return int(response.read())
+
+    assert hit(0) == 1, "ilk istek tabloyu ve WAL kipini kurar"
+    with ThreadPoolExecutor(4) as pool:
+        counts = list(pool.map(hit, range(8)))
+    assert sorted(counts) == list(range(2, 10)), f"eşzamanlı yazma kaybı: {counts}"
+    assert (db_dir / "smoke.sqlite").is_file(), "SQLite dosyası RWS_DB_DIR içinde olmalı"
+    assert not any(root.rglob("*.sqlite")), "SQLite dosyası site klasörüne yazılmamalı"
+    for name in ("smoke.sqlite", "databases/smoke.sqlite"):
+        try:
+            build_opener().open(address + name, timeout=3).close()
+        except HTTPError as error:
+            assert error.code == 404, name
+        else:
+            raise AssertionError(f"{name} web'den görünmemeli")
+    listed = subprocess.check_output([str(executable), "--db", str(db_dir), "list"], text=True)
+    assert listed.startswith("smoke.sqlite\t") and listed.strip().endswith("ok"), listed
+    backup = db_dir.parent / (db_dir.name + "-backup")
+    shutil.rmtree(backup, ignore_errors=True)
+    out = subprocess.check_output([str(executable), "--db", str(db_dir), "backup", str(backup)], text=True)
+    assert out.strip() == "1", out
+    return backup
+
+
 def main():
     executable = Path(os.environ.get("SERVER_EXE", "target/debug/web-server-windows.exe")).resolve()
     php = os.environ.get("SERVER_PHP") or shutil.which("php")
@@ -98,6 +141,7 @@ def main():
             "echo empty($_SESSION['signed_in']) ? 'sign-in' : 'signed-in';\n",
             encoding="utf-8",
         )
+        (root / "db.php").write_text(DB_PAGE, encoding="utf-8")
         browser = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
@@ -115,7 +159,9 @@ def main():
         expected_child = "php.exe" if legacy else "php-cgi.exe"
         # P3: günlük + telemetri klasörü (site klasörünün dışında).
         state_dir = Path(tempfile.mkdtemp(prefix="rws state "))
-        env = {**os.environ, "RWS_STATE_DIR": str(state_dir)}
+        db_dir = Path(tempfile.mkdtemp(prefix="rws db "))
+        env = {**os.environ, "RWS_STATE_DIR": str(state_dir), "RWS_DB_DIR": str(db_dir)}
+        backup = None
         with subprocess.Popen(command, stdin=subprocess.PIPE, env=env) as server:
             try:
                 deadline = time.monotonic() + 20
@@ -167,11 +213,16 @@ def main():
                     raise AssertionError("Private fixture was served")
                 if not legacy:
                     check_observability(executable, state_dir)
+                    backup = check_database(executable, address, db_dir, root)
             finally:
                 if server.poll() is None:
                     server.communicate(b"\n", timeout=10)
             assert server.returncode == 0
         if not legacy:
+            # P4: sunucu durduktan sonra geri yükleme (açık yazma yok → force gerekmez).
+            restored = subprocess.check_output([str(executable), "--db", str(db_dir), "restore", str(backup)], text=True)
+            assert restored.strip() == "1", restored
+            assert (db_dir / "smoke.sqlite.before-restore").is_file()
             final = json.loads((state_dir / "telemetry.json").read_text(encoding="utf-8"))
             assert final["running"] is False, "telemetry must mark the stop"
         assert wait_gone(workers), "PHP workers survived an orderly stop"

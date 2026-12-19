@@ -37,11 +37,14 @@ for abi in "$@"; do
     container=$(docker create --platform "$platform" alpine:3.24 sh -ec '
         apk add --no-cache php84 php84-opcache php84-session php84-ctype php84-curl php84-dom php84-exif \
             php84-fileinfo php84-gd php84-iconv php84-mbstring php84-openssl php84-xml php84-zip \
-            php84-fpm
+            php84-fpm php84-pdo php84-pdo_sqlite php84-sqlite3 php84-mysqli php84-pdo_mysql php84-mysqlnd
         # Rust motoru PHP sayfalarını PRoot içindeki php-fpm84 ile çalıştırır.
         test -x /usr/sbin/php-fpm84
         test -f /usr/lib/php84/modules/opcache.so
         php84 -m | grep -qi "^Zend OPcache$"
+        # P4: SQLite (dosya tabanlı) ve harici MySQL/MariaDB bağlantısı için istemci sürücüleri; sunucu (daemon) yok.
+        for ext in PDO pdo_sqlite sqlite3 mysqli pdo_mysql; do php84 -m | grep -qix "$ext"; done
+        php84 -r "exit((new PDO(\"sqlite::memory:\"))->query(\"select 1\")->fetchColumn() == 1 ? 0 : 1);"
         mkdir -p /site /tmp/sessions
     ')
     trap 'docker rm -f "$container" >/dev/null 2>&1 || true; sudo rm -rf "$work"' EXIT

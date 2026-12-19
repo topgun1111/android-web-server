@@ -27,6 +27,7 @@ internal sealed partial class ServerWindow
         actions.Items.Add(siteMenu);
         actions.Items.Add("Tanılama", null, delegate { ShowDiagnostics(); });
         actions.Items.Add("İzleme", null, delegate { ShowMonitor(); });
+        actions.Items.Add("Veritabanı", null, delegate { ShowDatabases(); });
         actions.Items.Add("Bağlantıyı test et", null, async delegate {
             try
             {

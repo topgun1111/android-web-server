@@ -40,11 +40,22 @@ fn run_logs(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// P4: arayüzün veritabanı komutu (list/check/backup/restore); ayrıntı `database::cli`.
+fn run_db(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> {
+    let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+    web_server_engine::database::cli::run(&args, &mut io::stdout().lock())?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run() -> io::Result<ExitCode> {
     let mut args = env::args_os().skip(1).peekable();
     if args.peek().is_some_and(|first| first == "--logs") {
         args.next();
         return run_logs(args);
+    }
+    if args.peek().is_some_and(|first| first == "--db") {
+        args.next();
+        return run_db(args);
     }
     if args.peek().is_some_and(|first| first == "--engine") {
         args.next();

@@ -272,6 +272,36 @@ for line in access.splitlines():
     assert len(line.split("\t")) == 8, line
 for leaked in ("site.css", "password.hash", "private.txt", "127.0.0.1"):
     assert leaked not in access, f"{leaked} leaked into access.log"
+# P4: PDO SQLite (php84-pdo_sqlite) yazar; dosya uygulamaya özel files/databases içinde (PRoot /db),
+# site klasöründe değil ve web'den görünmez.
+DB_PAGE = (
+    "<?php $dir = getenv('RWS_DB_DIR');\n"
+    "if ($dir !== '/db') { http_response_code(500); echo 'no-dir:' . var_export($dir, true); exit; }\n"
+    "$db = new PDO('sqlite:' . $dir . '/smoke.sqlite');\n"
+    "$db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);\n"
+    "$db->exec('PRAGMA busy_timeout=5000');\n"
+    "$db->exec('PRAGMA journal_mode=WAL');\n"
+    "$db->exec('CREATE TABLE IF NOT EXISTS n(id INTEGER PRIMARY KEY, v TEXT)');\n"
+    "$db->exec(\"INSERT INTO n(v) VALUES('x')\");\n"
+    "echo $db->query('SELECT count(*) FROM n')->fetchColumn();\n"
+)
+subprocess.run(["adb", "shell", "-T", f"run-as {PACKAGE} tee files/site/db.php >/dev/null"],
+               input=DB_PAGE, text=True, check=True)
+counts = []
+for _ in range(4):
+    with urllib.request.urlopen("http://127.0.0.1:8090/db.php", timeout=10) as response:
+        counts.append(int(response.read()))
+assert counts == [1, 2, 3, 4], f"SQLite yazmaları kayboldu: {counts}"
+assert "smoke.sqlite" in adb("shell", "run-as", PACKAGE, "ls", "files/databases"), "SQLite dosyası files/databases içinde olmalı"
+assert "smoke.sqlite" not in adb("shell", "run-as", PACKAGE, "ls", "files/site"), "SQLite dosyası siteye yazılmamalı"
+for name in ("/smoke.sqlite", "/databases/smoke.sqlite"):
+    try:
+        urllib.request.urlopen("http://127.0.0.1:8090" + name, timeout=3)
+    except urllib.error.HTTPError as error:
+        assert error.code == 404, name
+    else:
+        raise AssertionError(name + " web'den görünmemeli")
+print("Android PDO SQLite CRUD, /db yolu ve site dışı depolama passed")
 portal = "http://127.0.0.1:8090/portal.php"
 client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 with client.open(portal, timeout=5) as response:
