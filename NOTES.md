@@ -1,7 +1,7 @@
 # Devir notu: Rust Server Advanced
 
 Yeni bir sohbet önce bu dosyayı okusun. Ayrıntılı yol haritası ve kanıt kaydı (ledger): `docs/RUST_SERVER_ADVANCED_AUDIT.md`. Depo kuralları: `AGENTS.md`.
-Son güncelleme: 2026-12-19, sürüm Advanced 0.2.8, son commit 7926018.
+Son güncelleme: 2026-12-19, yayındaki sürüm Advanced 0.2.8; P5.1 (yalnız model) commit edildi, yayın yok.
 
 ## 1. Proje nedir
 Telefondan (Android) ve Windows'tan küçük PHP sitelerini (Gölkent okul sitesi) yayınlayan sunucu. Rust motoru HTTP'yi karşılar, PHP işleri php-fpm (Android, PRoot içinde) ya da php-cgi (Windows) işçilerine gider. Site, Cloudflare tüneliyle `ufukvatan.com.tr` adresinden açılır; tek adres, 8080 portu (Stable ya da Advanced hangisi çalışıyorsa o). Advanced'ın kendi varsayılan portu 8090'dır, 8080 doluysa buna düşer.
@@ -17,7 +17,7 @@ Telefondan (Android) ve Windows'tan küçük PHP sitelerini (Gölkent okul sites
 | P3 | İzleme ve günlükler | Yayında (0.2.7), cihaz kontrolleri açık |
 | P6 | Hız/protokol | Yayında (0.2.6, sırasız yapıldı) |
 | P4 | Veritabanı (SQLite) | Yayında (0.2.8), kapı geçmedi (aşağıda) |
-| P5 | Çoklu site | Başlamadı |
+| P5 | Çoklu site | Başladı: P5.1 modeli var (`engine/src/sites/`), sunucuya bağlı DEĞİL; P5.2-P5.4 yok |
 | P7 | Zamanlama/yedek otomasyonu | Başlamadı |
 
 Sıra: 1 → 2 → 3 → 6 → 4 → 5 → 7.
@@ -40,7 +40,7 @@ Sıra: 1 → 2 → 3 → 6 → 4 → 5 → 7.
 ## 5. Sıradaki işler
 1. Kullanıcı açık cihaz kontrollerini yapınca sonuçları ledger'a işle.
 2. İstenirse: en çok yazılan Gölkent JSON dosyasını SQLite'a taşıyan küçük PHP betiği (eski JSON silinmeden yan yana).
-3. P5 çoklu site: `engine/src/sites/` (site kimliği, sürümlü yapılandırma, vhost/port, bilinmeyen Host reddi), mevcut tek siteyi veri taşımadan göç ettir. Yol haritasında P5.1-P5.4 ve kapı maddeleri var.
+3. P5 çoklu site. P5.1 TAMAM (kod): `engine/src/sites/` (`SiteConfig`: doğrulama, `sites.tsv` atomik kayıt + `.bak`, `migrate_single`, `resolve`). Sıradaki P5.2: HTTP dinleyiciye `resolve` bağla (Host'tan site seç, bilinmeyen Host reddi), site başına işçi havuzu/günlük/oturum ayrımı, bir site çökünce diğeri çalışsın. Sonra P5.3/P5.4 arayüz, en son P5.QA. Yayın (`[publish advanced]`) P5 fazı bitince.
 4. P7 en sonda.
 
 ## 6. Nasıl çalışılır

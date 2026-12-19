@@ -5,6 +5,7 @@ pub mod logging;
 pub mod observe;
 pub mod php;
 pub mod routes;
+pub mod sites;
 pub mod status;
 pub mod supervisor;
 pub mod telemetry;
