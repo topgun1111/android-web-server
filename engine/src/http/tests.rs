@@ -1328,3 +1328,37 @@ async fn nested_browser_game_assets() {
     }
     s.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn game_asset_http_mime_and_ranges() {
+    let mut s = Server::start("game-mime", |_| {}).await;
+    let root = s.dir.join("site");
+    fs::create_dir_all(root.join("game/ski/assets")).unwrap();
+    let payload = [0_u8, 1, 2, 3, 128, 255];
+    for (ext, mime) in [
+        ("glb", "model/gltf-binary"),
+        ("gltf", "model/gltf+json"),
+        ("mjs", "text/javascript"),
+        ("wasm", "application/wasm"),
+        ("json", "application/json"),
+        ("ktx2", "image/ktx2"),
+        ("ogg", "audio/ogg"),
+    ] {
+        let path = format!("/game/ski/assets/mesh.{ext}");
+        fs::write(root.join(path.trim_start_matches('/')), payload).unwrap();
+        let get = req(s.addr, "GET", &path).await;
+        assert_eq!(get.status, 200);
+        assert_eq!(get.header("content-type"), Some(mime));
+        assert_eq!(get.body, payload);
+        let head = req(s.addr, "HEAD", &path).await;
+        assert_eq!(head.status, 200);
+        assert!(head.body.is_empty());
+        assert_eq!(head.header("content-length"), Some("6"));
+    }
+    let range = raw(s.addr, b"GET /game/ski/assets/mesh.glb HTTP/1.1\r\nHost: localhost\r\nRange: bytes=2-4\r\nConnection: close\r\n\r\n").await;
+    assert_eq!(range.status, 206);
+    assert_eq!(range.body, payload[2..5]);
+    fs::write(root.join("private.json"), b"secret").unwrap();
+    assert_eq!(req(s.addr, "GET", "/private.json").await.status, 404);
+    s.shutdown().await.unwrap();
+}

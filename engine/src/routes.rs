@@ -47,6 +47,33 @@ pub fn content_type(ext: &str) -> Option<&'static str> {
     })
 }
 
+// Extra public game assets are allowed only inside the game namespace.
+fn game_asset_type(path: &str, canonical_path: &str, ext: &str) -> Option<&'static str> {
+    fn game(p: &str) -> bool {
+        let p = p.to_ascii_lowercase();
+        p.starts_with("/game/") || p.starts_with("/games/")
+    }
+    if !game(path) || !game(canonical_path) {
+        return None;
+    }
+    Some(match ext {
+        "mjs" => "text/javascript",
+        "glb" => "model/gltf-binary",
+        "gltf" => "model/gltf+json",
+        "bin" | "basis" => "application/octet-stream",
+        "wasm" => "application/wasm",
+        "json" => "application/json",
+        "ktx2" => "image/ktx2",
+        "mp3" => "audio/mpeg",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "woff" => "font/woff",
+        _ => return None,
+    })
+}
+
 /// Full routing of a raw (percent-encoded) URI path, without the query.
 /// Returns `Check` for the exact check path; the caller must still require
 /// `GET` with no query (router.php compares the whole REQUEST_URI) and
@@ -169,7 +196,7 @@ fn resolve_under_root(
             host_path: file,
         });
     }
-    let content_type = content_type(&ext)?;
+    let content_type = content_type(&ext).or_else(|| game_asset_type(path, &script_path, &ext))?;
     if directory && redirect_directory {
         return Some(Route::DirectoryRedirect);
     }
@@ -389,6 +416,50 @@ mod tests {
         assert_eq!(s.get("/missing.php"), Route::NotFound);
         assert_eq!(s.get("/save.php/"), Route::NotFound);
         assert_eq!(s.get("/save.php/extra"), Route::NotFound);
+    }
+
+    #[test]
+    fn public_game_assets_are_scoped() {
+        let s = Site::new("game-assets");
+        fs::create_dir_all(s.root().join("game/ski/assets")).unwrap();
+        fs::create_dir_all(s.root().join("games/demo")).unwrap();
+        for (ext, mime) in [
+            ("mjs", "text/javascript"),
+            ("glb", "model/gltf-binary"),
+            ("gltf", "model/gltf+json"),
+            ("bin", "application/octet-stream"),
+            ("wasm", "application/wasm"),
+            ("json", "application/json"),
+            ("ktx2", "image/ktx2"),
+            ("basis", "application/octet-stream"),
+            ("mp3", "audio/mpeg"),
+            ("ogg", "audio/ogg"),
+            ("wav", "audio/wav"),
+            ("m4a", "audio/mp4"),
+            ("aac", "audio/aac"),
+            ("woff", "font/woff"),
+        ] {
+            let name = format!("asset.{ext}");
+            fs::write(s.root().join("game/ski/assets").join(&name), b"x").unwrap();
+            fs::write(s.root().join("games/demo").join(&name), b"x").unwrap();
+            fs::write(s.root().join(&name), b"x").unwrap();
+            assert_eq!(ct(s.get(&format!("/game/ski/assets/{name}"))), Some(mime));
+            assert_eq!(ct(s.get(&format!("/games/demo/{name}"))), Some(mime));
+            assert_eq!(s.get(&format!("/{name}")), Route::NotFound);
+            assert_eq!(s.get(&format!("/game/%2e%2e/{name}")), Route::NotFound);
+        }
+        fs::create_dir_all(s.root().join("game/data")).unwrap();
+        fs::write(s.root().join("game/data/private.json"), b"secret").unwrap();
+        assert_eq!(s.get("/game/data/private.json"), Route::NotFound);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                s.root().join("asset.json"),
+                s.root().join("game/ski/alias.json"),
+            )
+            .unwrap();
+            assert_eq!(s.get("/game/ski/alias.json"), Route::NotFound);
+        }
     }
 
     #[test]

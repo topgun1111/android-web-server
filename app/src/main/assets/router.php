@@ -75,6 +75,15 @@ if ($ext === 'php') {
 $types = ['html'=>'text/html; charset=utf-8','css'=>'text/css','js'=>'text/javascript','png'=>'image/png',
     'jpg'=>'image/jpeg','jpeg'=>'image/jpeg','gif'=>'image/gif','webp'=>'image/webp','svg'=>'image/svg+xml',
     'ico'=>'image/x-icon','woff2'=>'font/woff2','pdf'=>'application/pdf','mp4'=>'video/mp4','webm'=>'video/webm'];
+// Only public assets beneath /game/ or /games/ gain the additional MIME types.
+$game = static fn(string $p): bool => preg_match('~^/games?/~i', $p) === 1;
+if ($game($path) && $game($scriptPath)) {
+    $types += ['mjs'=>'text/javascript','glb'=>'model/gltf-binary','gltf'=>'model/gltf+json',
+        'bin'=>'application/octet-stream','basis'=>'application/octet-stream','wasm'=>'application/wasm',
+        'json'=>'application/json','ktx2'=>'image/ktx2','mp3'=>'audio/mpeg','ogg'=>'audio/ogg',
+        'oga'=>'audio/ogg','opus'=>'audio/ogg','wav'=>'audio/wav','m4a'=>'audio/mp4',
+        'aac'=>'audio/aac','woff'=>'font/woff'];
+}
 if (!isset($types[$ext])) { $deny(); return; }
 header('Content-Type: '.$types[$ext]);
 header('Content-Length: '.filesize($file));
