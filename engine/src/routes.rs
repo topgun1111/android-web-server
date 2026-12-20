@@ -21,6 +21,9 @@ pub enum Route {
         host_path: PathBuf,
         content_type: &'static str,
     },
+    /// An existing directory with an accessible index, requested without a literal
+    /// trailing slash. Browsers otherwise resolve relative asset URLs incorrectly.
+    DirectoryRedirect,
     NotFound,
 }
 
@@ -65,15 +68,21 @@ pub fn resolve_file(raw_path: &str, document_root: &Path, windows_paths: bool) -
         return Route::NotFound;
     }
     let path = rewrite(&path).unwrap_or(&path);
-    resolve_rewritten(path, document_root, windows_paths).unwrap_or(Route::NotFound)
+    resolve_rewritten(path, document_root, windows_paths, !raw_path.ends_with('/'))
+        .unwrap_or(Route::NotFound)
 }
 
-fn resolve_rewritten(path: &str, document_root: &Path, windows: bool) -> Option<Route> {
+fn resolve_rewritten(
+    path: &str,
+    document_root: &Path,
+    windows: bool,
+    redirect_directory: bool,
+) -> Option<Route> {
     let root = canonical(document_root)?;
     if !std::fs::metadata(&root).ok()?.is_dir() {
         return None;
     }
-    resolve_under_root(path, &root, windows)
+    resolve_under_root(path, &root, windows, redirect_directory)
 }
 
 /// Root is canonicalized and verified once at listener start. Every individual
@@ -88,7 +97,13 @@ pub(crate) fn resolve_canonical(raw_path: &str, root: &Path, windows: bool) -> R
     if is_blocked(&path, windows) {
         return Route::NotFound;
     }
-    resolve_under_root(rewrite(&path).unwrap_or(&path), root, windows).unwrap_or(Route::NotFound)
+    resolve_under_root(
+        rewrite(&path).unwrap_or(&path),
+        root,
+        windows,
+        !raw_path.ends_with('/'),
+    )
+    .unwrap_or(Route::NotFound)
 }
 
 pub(crate) fn canonical_root(path: &Path) -> Option<PathBuf> {
@@ -96,7 +111,12 @@ pub(crate) fn canonical_root(path: &Path) -> Option<PathBuf> {
     std::fs::metadata(&root).ok()?.is_dir().then_some(root)
 }
 
-fn resolve_under_root(path: &str, root: &Path, windows: bool) -> Option<Route> {
+fn resolve_under_root(
+    path: &str,
+    root: &Path,
+    windows: bool,
+    redirect_directory: bool,
+) -> Option<Route> {
     // "kök + yol": segmentleri tek tek ekle ("." ve ".." zaten engelli).
     let mut target = root.to_path_buf();
     for segment in path.split('/').filter(|s| !s.is_empty()) {
@@ -104,7 +124,8 @@ fn resolve_under_root(path: &str, root: &Path, windows: bool) -> Option<Route> {
     }
     let mut file = canonical(&target)?;
     let mut metadata = std::fs::metadata(&file).ok()?;
-    if metadata.is_dir() {
+    let directory = metadata.is_dir();
+    if directory {
         file =
             canonical(&file.join("index.php")).or_else(|| canonical(&file.join("index.html")))?;
         metadata = std::fs::metadata(&file).ok()?;
@@ -140,13 +161,20 @@ fn resolve_under_root(path: &str, root: &Path, windows: bool) -> Option<Route> {
         .map(|i| name[i + 1..].to_ascii_lowercase())
         .unwrap_or_default();
     if ext == "php" {
+        if directory && redirect_directory {
+            return Some(Route::DirectoryRedirect);
+        }
         return Some(Route::Php {
             script_name: script_path,
             host_path: file,
         });
     }
+    let content_type = content_type(&ext)?;
+    if directory && redirect_directory {
+        return Some(Route::DirectoryRedirect);
+    }
     Some(Route::Static {
-        content_type: content_type(&ext)?,
+        content_type,
         host_path: file,
     })
 }
@@ -366,7 +394,10 @@ mod tests {
     #[test]
     fn index_resolution() {
         let s = Site::new("index");
-        assert_eq!(s.php("/dir_php").as_deref(), Some("/dir_php/index.php"));
+        assert_eq!(s.get("/dir_php"), Route::DirectoryRedirect);
+        assert_eq!(s.get("/dir_html"), Route::DirectoryRedirect);
+        assert_eq!(s.get("/dir_php%2F"), Route::DirectoryRedirect);
+        assert_eq!(s.get("/empty_dir"), Route::NotFound);
         assert_eq!(s.php("/dir_php/").as_deref(), Some("/dir_php/index.php"));
         assert_eq!(ct(s.get("/dir_html/")), Some("text/html; charset=utf-8"));
         // Liste yok: index'siz klasör 404.

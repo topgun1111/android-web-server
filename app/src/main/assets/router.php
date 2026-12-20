@@ -34,7 +34,8 @@ if ($root === false || !is_dir($root)) {
     return;
 }
 $file = realpath(rtrim($root, '/\\') . $path);
-if ($file !== false && is_dir($file)) $file = realpath($file . '/index.php') ?: realpath($file . '/index.html');
+$directory = $file !== false && is_dir($file);
+if ($directory) $file = realpath($file . '/index.php') ?: realpath($file . '/index.html');
 $normalize = static fn(string $value): string => $windows ? str_replace('\\', '/', $value) : $value;
 $prefix = rtrim($normalize($root), '/') . '/';
 $normalizedFile = $file === false ? '' : $normalize($file);
@@ -47,6 +48,13 @@ if (!$inside || $blocked($scriptPath) || !is_file($file)) {
     return;
 }
 $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
+if ($directory && !str_ends_with($uri, '/')) {
+    $base = preg_replace('~%2f$~i', '', $uri);
+    $query = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_QUERY);
+    header('Cache-Control: private, no-store');
+    header('Location: ' . $base . '/' . (is_string($query) ? '?' . $query : ''), true, 308);
+    return;
+}
 $method = $_SERVER['REQUEST_METHOD'];
 if (!in_array($method, ['GET', 'HEAD', 'POST'], true)) $method = 'OTHER';
 $route = $scriptPath === '/portal.php' ? 'portal' : ($ext === 'php' ? 'php' : 'static');

@@ -380,12 +380,44 @@ async fn handle(
             .unwrap_or(Route::NotFound);
     }
 
+    if route == Route::DirectoryRedirect {
+        // Preserve the original encoded path and query (never build from decoded
+        // user input or Host). Replace an encoded terminal slash with a literal
+        // slash so the redirected path does not decode to a forbidden double slash.
+        let raw = request.uri().path();
+        let base = raw
+            .get(raw.len().saturating_sub(3)..)
+            .filter(|tail| tail.eq_ignore_ascii_case("%2f"))
+            .map_or(raw, |_| &raw[..raw.len() - 3]);
+        let mut location = format!("{base}/");
+        if let Some(query) = request.uri().query() {
+            location.push('?');
+            location.push_str(query);
+        }
+        let Ok(location) = HeaderValue::from_str(&location) else {
+            return record_other(
+                state,
+                started,
+                method,
+                finish(text(StatusCode::BAD_REQUEST, "Invalid directory URL")),
+            );
+        };
+        let mut response = Response::new(ResBody::empty());
+        *response.status_mut() = StatusCode::PERMANENT_REDIRECT;
+        response.headers_mut().insert(header::LOCATION, location);
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+        return record_other(state, started, method, finish(response));
+    }
+
     let kind = match &route {
         Route::Php { script_name, .. } if script_name == "/portal.php" => "portal",
         Route::Php { .. } => "php",
         Route::Static { .. } => "static",
         // router.php 404 için kayıt yazmaz.
-        Route::NotFound | Route::Check => {
+        Route::NotFound | Route::Check | Route::DirectoryRedirect => {
             return record_other(
                 state,
                 started,
@@ -408,7 +440,7 @@ async fn handle(
             host_path,
             content_type,
         } => static_files::static_response(&request, &host_path, content_type).await,
-        Route::NotFound | Route::Check => unreachable!("handled above"),
+        Route::NotFound | Route::Check | Route::DirectoryRedirect => unreachable!("handled above"),
     };
     let ms = started.elapsed().as_millis();
     eprintln!(

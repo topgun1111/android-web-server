@@ -1229,3 +1229,102 @@ async fn host_bound_site_rejects_wrong_host() {
     assert_eq!(php.status, 421);
     s.shutdown().await.unwrap();
 }
+
+/// A folder-based browser game uses relative URLs for JS, modules and artwork.
+/// Verify redirects, content types, full bytes, and concurrent downloads over
+/// actual TCP, including files much larger than the streaming chunk size.
+/// WILLOWLIGHT_TEST_ROOT optionally points at the original exported 2d/3d
+/// game folders; the default fixtures make this regression runnable in CI.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_browser_game_assets() {
+    let mut s = Server::start("nested-game", |_| {}).await;
+    let root = s.dir.join("site");
+    let source = std::env::var_os("WILLOWLIGHT_TEST_ROOT").map(PathBuf::from);
+    let mut assets = Vec::new();
+    let definitions = [
+        ("2d/apple.webp", "image/webp", 10_548),
+        ("2d/book.webp", "image/webp", 11_494),
+        ("2d/explorer_idle.webp", "image/webp", 68_684),
+        ("2d/explorer_run.webp", "image/webp", 87_774),
+        ("2d/explorer_walk.webp", "image/webp", 88_262),
+        ("2d/feather.webp", "image/webp", 9_794),
+        ("2d/foreground.webp", "image/webp", 154_478),
+        ("2d/forest.webp", "image/webp", 591_556),
+        ("2d/game.js", "text/javascript", 13_988),
+        ("2d/key.webp", "image/webp", 10_194),
+        ("2d/lantern.webp", "image/webp", 11_608),
+        ("2d/leaf.webp", "image/webp", 10_738),
+        ("2d/multiplayer/apple.webp", "image/webp", 10_548),
+        ("2d/multiplayer/book.webp", "image/webp", 11_494),
+        ("2d/multiplayer/explorer_idle.webp", "image/webp", 68_684),
+        ("2d/multiplayer/explorer_run.webp", "image/webp", 87_774),
+        ("2d/multiplayer/explorer_walk.webp", "image/webp", 88_262),
+        ("2d/multiplayer/feather.webp", "image/webp", 9_794),
+        ("2d/multiplayer/foreground.webp", "image/webp", 154_478),
+        ("2d/multiplayer/forest.webp", "image/webp", 569_374),
+        ("2d/multiplayer/game.js", "text/javascript", 15_389),
+        ("2d/multiplayer/key.webp", "image/webp", 10_194),
+        ("2d/multiplayer/lantern.webp", "image/webp", 11_608),
+        ("2d/multiplayer/leaf.webp", "image/webp", 10_738),
+        ("2d/multiplayer/village.webp", "image/webp", 550_936),
+        ("2d/village.webp", "image/webp", 572_556),
+        ("3d/game.js", "text/javascript", 35_921),
+        ("3d/three.module.js", "text/javascript", 1_272_972),
+    ];
+    for dir in ["2d", "3d", "2d/multiplayer"] {
+        fs::create_dir_all(root.join("game").join(dir)).unwrap();
+        fs::write(
+            root.join("game").join(dir).join("index.php"),
+            b"<!doctype html><script src='game.js'></script>",
+        )
+        .unwrap();
+    }
+    for (relative, mime, size) in definitions {
+        let bytes = if let Some(source) = &source {
+            fs::read(source.join(relative)).unwrap()
+        } else {
+            (0..size).map(|i| (i % 251) as u8).collect()
+        };
+        fs::write(root.join("game").join(relative), &bytes).unwrap();
+        assets.push((format!("/game/{relative}"), mime, bytes));
+    }
+    for (target, expected) in [
+        ("/game/2d", "/game/2d/"),
+        ("/game/3d?level=1", "/game/3d/?level=1"),
+        ("/game/2d%2f?level=2", "/game/2d/?level=2"),
+        ("/game/2d/multiplayer", "/game/2d/multiplayer/"),
+    ] {
+        let reply = req(s.addr, "GET", target).await;
+        assert_eq!(reply.status, 308, "{target}");
+        assert_eq!(reply.header("location"), Some(expected));
+        assert_eq!(reply.header("cache-control"), Some("private, no-store"));
+        assert!(reply.body.is_empty());
+    }
+    let r = req(s.addr, "HEAD", "/game/2d").await;
+    assert_eq!(r.status, 308);
+    assert!(r.body.is_empty());
+    let r = req(s.addr, "GET", "/game/2d/").await;
+    assert_eq!(r.status, 200);
+    assert!(r.text().contains("script=/game/2d/index.php"));
+    let mut jobs = JoinSet::new();
+    for (path, mime, expected) in assets {
+        let addr = s.addr;
+        jobs.spawn(async move {
+            let result = tokio::time::timeout(Duration::from_secs(15), req(addr, "GET", &path))
+                .await
+                .expect("asset request stalled");
+            assert_eq!(result.status, 200, "{path}");
+            assert_eq!(result.header("content-type"), Some(mime), "{path}");
+            assert_eq!(
+                result.header("content-length"),
+                Some(expected.len().to_string().as_str()),
+                "{path}"
+            );
+            assert_eq!(result.body, expected, "{path}");
+        });
+    }
+    while let Some(job) = jobs.join_next().await {
+        job.unwrap();
+    }
+    s.shutdown().await.unwrap();
+}
