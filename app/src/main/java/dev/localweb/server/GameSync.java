@@ -39,7 +39,7 @@ final class GameSync {
     private static final Set<String> EXTENSIONS = new HashSet<>(Arrays.asList(
         "html","htm","js","mjs","css","json","wasm","png","jpg","jpeg","gif","webp","avif","svg","ico",
         "mp3","wav","ogg","oga","opus","m4a","aac","mp4","webm","glb","gltf","bin","ktx","ktx2","basis",
-        "woff","woff2","ttf","otf","txt"));
+        "woff","woff2","ttf","otf","txt","php"));
     private static final ScheduledExecutorService WORK = Executors.newSingleThreadScheduledExecutor();
     private static final AtomicBoolean RUNNING = new AtomicBoolean();
     private static volatile long generation;

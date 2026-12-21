@@ -186,7 +186,7 @@ internal static class GameDeployment
     private const int MaxJson = 4 * 1024 * 1024;
     private const string ManifestName = "game-manifest.json";
     private static readonly HashSet<string> Extensions = new HashSet<string>(
-        ("html htm js mjs css json wasm png jpg jpeg gif webp avif svg ico mp3 wav ogg oga opus m4a aac mp4 webm glb gltf bin ktx ktx2 basis woff woff2 ttf otf txt").Split(' '),
+        ("html htm js mjs css json wasm png jpg jpeg gif webp avif svg ico mp3 wav ogg oga opus m4a aac mp4 webm glb gltf bin ktx ktx2 basis woff woff2 ttf otf txt php").Split(' '),
         StringComparer.OrdinalIgnoreCase);
 
     public sealed class Release { public long id { get; set; } public string tag_name { get; set; } public bool draft { get; set; } public bool prerelease { get; set; } public string published_at { get; set; } }

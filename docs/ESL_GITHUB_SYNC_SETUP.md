@@ -7,3 +7,5 @@
 5. Errors: check token scope/expiry, network, published tag and available storage. No successful check deletes the previous release. Interrupted files restart individually; completed checked blobs survive. Older versions and cached blobs are retained for safety; storage retention/pruning is a follow-up.
 
 Test status and limitations are recorded in ESL_GAME_FAILOVER_AUDIT.md. No credentials are bundled with the apps.
+
+PHP: releases may contain `.php` files (for example the root `index.php` game list). Only the `.php` extension is accepted; `.phtml`, `.phar`, `.sh`, `.exe` and similar stay rejected, and the private-folder and path rules are unchanged. Apps older than this change reject a release containing `.php` and keep their previous version, so update the apps before the Ai-Games change that adds PHP to the build is merged.

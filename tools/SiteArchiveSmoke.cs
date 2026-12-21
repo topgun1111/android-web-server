@@ -192,6 +192,20 @@ internal static class SiteArchiveSmoke
         try { GameDeployment.ValidateManifest(invalid, invalid.releaseId); }
         catch (InvalidDataException) { invalidRejected = true; }
         Assert(invalidRejected, "Game deployment accepted protected data path.");
+        // .php kabul edilir (ana sayfa index.php); diğer çalıştırılabilir türler reddedilir.
+        invalid.files = new[] { new GameDeployment.Entry { path = "index.html", size = 0, sha256 = hash, asset = "file-" + hash },
+            new GameDeployment.Entry { path = "index.php", size = 0, sha256 = hash, asset = "file-" + hash },
+            new GameDeployment.Entry { path = "games/a/index.php", size = 0, sha256 = hash, asset = "file-" + hash } };
+        GameDeployment.ValidateManifest(invalid, invalid.releaseId);
+        foreach (var bad in new[] { "x.phtml", "x.phar", "run.sh", "tool.exe", "shell.php5" })
+        {
+            invalid.files = new[] { new GameDeployment.Entry { path = "index.html", size = 0, sha256 = hash, asset = "file-" + hash },
+                new GameDeployment.Entry { path = bad, size = 0, sha256 = hash, asset = "file-" + hash } };
+            invalidRejected = false;
+            try { GameDeployment.ValidateManifest(invalid, invalid.releaseId); }
+            catch (InvalidDataException) { invalidRejected = true; }
+            Assert(invalidRejected, "Game deployment accepted executable type " + bad + ".");
+        }
         Console.WriteLine("Game sync fixture: first deploy, unchanged cache, changed file, cross-host credential protection, corruption and traversal passed.");
     }
 
