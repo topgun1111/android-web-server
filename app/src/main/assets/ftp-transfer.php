@@ -531,6 +531,20 @@ function mergeSite(array $entries, string $site, array $removed = [], bool $show
     } finally { removeStaging($stage); }
 }
 
+/** Java tarafında çözülen api.github.com adresleri (PRoot içinde PHP DNS çözemeyebilir). */
+function githubResolved(?array $addresses = null): array {
+    static $known = [];
+    if ($addresses !== null) {
+        $known = [];
+        foreach ($addresses as $ip) {
+            if (!is_string($ip)) continue;
+            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) $known[] = $ip;
+            elseif (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) $known[] = "[$ip]";
+        }
+    }
+    return $known;
+}
+
 function githubRequest(string $url, string $token, string $accept, ?string $destination = null): string {
     $curl = curl_init('https://api.github.com/' . $url);
     $headers = ['Accept: ' . $accept];
@@ -540,6 +554,7 @@ function githubRequest(string $url, string $token, string $accept, ?string $dest
         CURLOPT_LOW_SPEED_LIMIT => 1, CURLOPT_LOW_SPEED_TIME => 25,
         CURLOPT_RETURNTRANSFER => true];
     if (is_file(__DIR__ . '/ftp-ca.pem')) $options[CURLOPT_CAINFO] = __DIR__ . '/ftp-ca.pem';
+    if (githubResolved()) $options[CURLOPT_RESOLVE] = ['api.github.com:443:' . implode(',', githubResolved())];
     $output = null;
     if ($destination !== null) {
         $output = fopen($destination, 'wb');
@@ -687,6 +702,7 @@ function changeReview(array $paths, array $version, array $context, array $setti
 }
 
 function githubSite(array $settings): array {
+    githubResolved(is_array($settings['resolved'] ?? null) ? $settings['resolved'] : []);
     $repo = $settings['repository'];
     $token = $settings['token'];
     if (!preg_match('~^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$~D', $repo)

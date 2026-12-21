@@ -562,6 +562,17 @@ final class FtpScreen {
                 throw new IOException("FTP sunucusu bulunamadı: " + host + ". Sunucu adresini ve internet bağlantısını kontrol edin.");
             }
             data.put("resolved", resolved);
+        } else {
+            // GitHub yolu: PRoot içindeki PHP DNS çözemeyebilir (curl kodu 6); adresi burada çözüp veririz.
+            progress.accept("GitHub adresi çözümleniyor…");
+            JSONArray resolved = new JSONArray();
+            try {
+                for (java.net.InetAddress address : java.net.InetAddress.getAllByName("api.github.com"))
+                    resolved.put(address.getHostAddress().split("%", 2)[0]);
+            } catch (java.net.UnknownHostException error) {
+                throw new IOException("GitHub adresi bulunamadı. İnternet bağlantısını kontrol edin.");
+            }
+            data.put("resolved", resolved);
         }
         RuntimeFiles.prepare(activity);
         File files = activity.getFilesDir();
