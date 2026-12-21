@@ -1,7 +1,7 @@
 # Devir notu: Rust Server Advanced
 
 Yeni bir sohbet önce bu dosyayı okusun. Ayrıntılı yol haritası ve kanıt kaydı (ledger): `docs/RUST_SERVER_ADVANCED_AUDIT.md`. Depo kuralları: `AGENTS.md`.
-Son güncelleme: 2026-12-22, sürüm Advanced 0.2.17 (anahtarsız oyun eşitleme).
+Son güncelleme: 2026-12-22, sürüm Advanced 0.2.18 (kısa oyun klasörü adı; 0.2.17: anahtarsız eşitleme).
 
 ## 1. Proje nedir
 Telefondan (Android) ve Windows'tan küçük PHP sitelerini (Gölkent okul sitesi) yayınlayan sunucu. Rust motoru HTTP'yi karşılar, PHP işleri php-fpm (Android, PRoot içinde) ya da php-cgi (Windows) işçilerine gider. Site, Cloudflare tüneliyle `ufukvatan.com.tr` adresinden açılır; tek adres, 8080 portu (Stable ya da Advanced hangisi çalışıyorsa o). Advanced'ın kendi varsayılan portu 8090'dır, 8080 doluysa buna düşer.
@@ -47,10 +47,10 @@ Sıra: 1 → 2 → 3 → 6 → 4 → 5 → 7.
 ## 5b. Oyun sitesi ve yedekleme (failover) durumu
 - Otomatik PC→telefon geçişi YOK; yalnız tasarım var: `docs/ESL_GAME_FAILOVER_AUDIT.md` (HA3-HA6 bekliyor).
 - "ESL GitHub eşitleme" (`GameSync.java`, `windows/desktop/GameDeployment.cs`) Ai-Games deposunun doğrulanmış sürümlerini indirir. 0.2.16'dan itibaren `.php` kabul eder; 0.2.15 böyle bir sürümü reddeder.
-- Sıra: 0.2.17'yi telefona ve PC'ye kur → Ai-Games PR #5'i birleştir (oyun listesi `index.php`) → cihazda dene.
+- Sıra: 0.2.18'i telefona ve PC'ye kur → eşitle → ana sayfayı cihazda doğrula.
 - Ai-Games deposu HERKESE AÇIK (eski notlardaki "private" yanlış): 0.2.17'den itibaren eşitleme anahtarsız çalışır (5 dk aralık, dosyalar `releases/download` adresinden).
-- Oyun klasörü adı artık `ESL-Oyunlar`; eski `ESL-GitHub-<uzun kod>` klasörü uygulama açılınca, sunucu kapalıyken yeniden adlandırılır (`GameSync.shortenFolder`). Kod dalda, 0.2.17'de YOK; cihazda denenmedi.
-- Anahtarsız eşitleme gerçek telefonda çalıştı (2026-12-22). Ana sayfa Ai-Games'teki `index.php` + `units.php` (sınıf/ünite).
+- Oyun klasörü adı artık `ESL-Oyunlar`; eski `ESL-GitHub-<uzun kod>` klasörü uygulama açılınca, sunucu kapalıyken yeniden adlandırılır (`GameSync.shortenFolder`). 0.2.18 ile geldi; cihazda henüz doğrulanmadı.
+- Anahtarsız eşitleme gerçek telefonda çalıştı (2026-12-22). Ana sayfa Ai-Games'teki `index.php` + `units.php` (sınıf/ünite); PR #5 birleştirildi. Kullanıcı kararı: ana sayfa şimdilik demo, üniteler sonra.
 - "GitHub'dan siteyi çek" ham kaynak kodu indirir; oyunlar için o değil, ESL eşitleme kullanılır. Kod 6 düzeltmesi gerçek telefonda henüz doğrulanmadı.
 
 ## 6. Nasıl çalışılır
