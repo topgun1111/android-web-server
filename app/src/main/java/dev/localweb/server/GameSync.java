@@ -234,19 +234,61 @@ final class GameSync {
     private static class SyncError extends IOException {
         SyncError(String message) { super(message); }
     }
+    private static final String NAME = "ESL-Oyunlar", OLD_NAME = "ESL-GitHub-[0-9a-f-]{36}";
+    private static String freeName(File parent) throws SyncError {
+        for (int i = 1; i < 10; i++) {
+            String name = i == 1 ? NAME : NAME + "-" + i;
+            if (!new File(parent, name).exists()) return name;
+        }
+        throw new SyncError("Oyun klasörü adı kullanımda.");
+    }
+    /**
+     * Eski uzun klasör adını (ESL-GitHub-...) kısaltır; dosyalar ve site seçimi korunur.
+     * Ana iş parçacığında, sunucu kapalıyken çağrılır. Olmazsa eski ad çalışmaya devam eder.
+     */
+    static void shortenFolder(Context c) {
+        if (WebService.active || WebService.ready || FtpScreen.operationActive() || !RUNNING.compareAndSet(false, true)) return;
+        try {
+            SharedPreferences p = prefs(c);
+            String old = p.getString("folder", "");
+            if (!old.matches(OLD_NAME)) return;
+            File parent = new File(c.getFilesDir().getCanonicalFile(), "site-folders");
+            File from = new File(parent, old);
+            String name = null;
+            if (from.isDirectory()) {
+                name = freeName(parent);
+                if (!from.renameTo(new File(parent, name))) return;
+            } else {
+                // Önceki denemede klasör taşınmış ama ayar yazılamamış olabilir.
+                for (int i = 1; i < 10 && name == null; i++) {
+                    String candidate = i == 1 ? NAME : NAME + "-" + i;
+                    String[] marks = new File(parent, candidate).list((d, n) -> n.matches("verified-[0-9a-f]{40}"));
+                    if (marks != null && marks.length > 0) name = candidate;
+                }
+                if (name == null) return;
+            }
+            SharedPreferences location = c.getSharedPreferences("site-location", Context.MODE_PRIVATE);
+            boolean chosen = old.equals(location.getString("name", ""));
+            if ((chosen && !location.edit().putString("name", name).commit())
+                    || !p.edit().putString("folder", name).commit()) {
+                if (new File(parent, name).renameTo(from)) {
+                    if (chosen) location.edit().putString("name", old).commit();
+                    p.edit().putString("folder", old).commit();
+                }
+            }
+        } catch (Exception ignored) {
+            // Kısaltma yalnızca görünüm içindir; eski ad geçerli kalır.
+        } finally { RUNNING.set(false); }
+    }
     private static File root(Context c, boolean create) throws IOException {
         SharedPreferences p = prefs(c);
         File privateFiles = c.getFilesDir().getCanonicalFile();
         String name = p.getString("folder", "");
         if (name.isEmpty() && create) {
-            File candidate;
-            do {
-                name = "ESL-GitHub-" + UUID.randomUUID().toString();
-                candidate = new File(privateFiles, "site-folders/" + name);
-            } while (candidate.exists());
+            name = freeName(new File(privateFiles, "site-folders"));
             if (!p.edit().putString("folder", name).commit()) throw new SyncError("Site ayarı kaydedilemedi.");
         }
-        if (!name.matches("ESL-GitHub-[0-9a-f-]{36}")) throw new SyncError("Yönetilen klasör ayarı geçersiz.");
+        if (!name.matches(OLD_NAME + "|" + NAME + "(-[2-9])?")) throw new SyncError("Yönetilen klasör ayarı geçersiz.");
         File folder = new File(privateFiles, "site-folders/" + name + "/site");
         if (!folder.getCanonicalFile().equals(folder.getAbsoluteFile())) throw new SyncError("Yönetilen klasör geçersiz.");
         if (create) mkdir(folder);

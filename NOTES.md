@@ -49,6 +49,8 @@ Sıra: 1 → 2 → 3 → 6 → 4 → 5 → 7.
 - "ESL GitHub eşitleme" (`GameSync.java`, `windows/desktop/GameDeployment.cs`) Ai-Games deposunun doğrulanmış sürümlerini indirir. 0.2.16'dan itibaren `.php` kabul eder; 0.2.15 böyle bir sürümü reddeder.
 - Sıra: 0.2.17'yi telefona ve PC'ye kur → Ai-Games PR #5'i birleştir (oyun listesi `index.php`) → cihazda dene.
 - Ai-Games deposu HERKESE AÇIK (eski notlardaki "private" yanlış): 0.2.17'den itibaren eşitleme anahtarsız çalışır (5 dk aralık, dosyalar `releases/download` adresinden).
+- Oyun klasörü adı artık `ESL-Oyunlar`; eski `ESL-GitHub-<uzun kod>` klasörü uygulama açılınca, sunucu kapalıyken yeniden adlandırılır (`GameSync.shortenFolder`). Kod dalda, 0.2.17'de YOK; cihazda denenmedi.
+- Anahtarsız eşitleme gerçek telefonda çalıştı (2026-12-22). Ana sayfa Ai-Games'teki `index.php` + `units.php` (sınıf/ünite).
 - "GitHub'dan siteyi çek" ham kaynak kodu indirir; oyunlar için o değil, ESL eşitleme kullanılır. Kod 6 düzeltmesi gerçek telefonda henüz doğrulanmadı.
 
 ## 6. Nasıl çalışılır
