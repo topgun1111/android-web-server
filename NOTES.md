@@ -1,7 +1,7 @@
 # Devir notu: Rust Server Advanced
 
 Yeni bir sohbet önce bu dosyayı okusun. Ayrıntılı yol haritası ve kanıt kaydı (ledger): `docs/RUST_SERVER_ADVANCED_AUDIT.md`. Depo kuralları: `AGENTS.md`.
-Son güncelleme: 2026-12-19, sürüm Advanced 0.2.10 (P7 zamanlanmış yedek).
+Son güncelleme: 2026-12-21, sürüm Advanced 0.2.16 (GitHub çekme DNS düzeltmesi, oyun eşitlemede PHP).
 
 ## 1. Proje nedir
 Telefondan (Android) ve Windows'tan küçük PHP sitelerini (Gölkent okul sitesi) yayınlayan sunucu. Rust motoru HTTP'yi karşılar, PHP işleri php-fpm (Android, PRoot içinde) ya da php-cgi (Windows) işçilerine gider. Site, Cloudflare tüneliyle `ufukvatan.com.tr` adresinden açılır; tek adres, 8080 portu (Stable ya da Advanced hangisi çalışıyorsa o). Advanced'ın kendi varsayılan portu 8090'dır, 8080 doluysa buna düşer.
@@ -43,6 +43,12 @@ Sıra: 1 → 2 → 3 → 6 → 4 → 5 → 7.
 2. İstenirse: en çok yazılan Gölkent JSON dosyasını SQLite'a taşıyan küçük PHP betiği (eski JSON silinmeden yan yana). Veri biçimini görmeden yazılmadı: bir örnek JSON gerekir.
 3. Açık: P7.3 uzak senkron (FTP/GitHub, kimlik bilgisi + silme politikası sahibi karar verecek), ek site LAN erişimi, 2+ sitede RSS/CPU ölçümü, cihazda yedek/ikinci site denemesi, yedek şifreleme.
 4. Ek site tüneli için KOD GEREKMEZ: Cloudflare panelinde mevcut tünele ek ad ekleyip `http://127.0.0.1:<site portu>` gösterin.
+
+## 5b. Oyun sitesi ve yedekleme (failover) durumu
+- Otomatik PC→telefon geçişi YOK; yalnız tasarım var: `docs/ESL_GAME_FAILOVER_AUDIT.md` (HA3-HA6 bekliyor).
+- "ESL GitHub eşitleme" (`GameSync.java`, `windows/desktop/GameDeployment.cs`) Ai-Games deposunun doğrulanmış sürümlerini indirir. 0.2.16'dan itibaren `.php` kabul eder; 0.2.15 böyle bir sürümü reddeder.
+- Sıra: 0.2.16'yı telefona ve PC'ye kur → Ai-Games PR #5'i birleştir (oyun listesi `index.php`) → cihazda dene.
+- "GitHub'dan siteyi çek" ham kaynak kodu indirir; oyunlar için o değil, ESL eşitleme kullanılır. Kod 6 düzeltmesi gerçek telefonda henüz doğrulanmadı.
 
 ## 6. Nasıl çalışılır
 - Klon: `git clone --depth 1 --branch rust-server-advanced https://github.com/topgun1111/android-web-server`; push: `git -c push.negotiate=true push origin rust-server-advanced`.
