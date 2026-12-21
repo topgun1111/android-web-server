@@ -33,6 +33,11 @@ import javax.crypto.spec.GCMParameterSpec;
 /** Opt-in, one-direction release sync for the separate, stateless ESL site only. */
 final class GameSync {
     private static final String API = "https://api.github.com/repos/topgun1111/Ai-Games";
+    // Depo herkese açık: anahtar yoksa dosyalar API sınırına takılmayan bu adresten iner.
+    private static final String DOWNLOADS = "https://github.com/topgun1111/Ai-Games/releases/download/";
+    // Anahtarsız API sınırı IP başına saatte 60 istek; telefon ve PC aynı ağı paylaşabilir.
+    private static final long ANONYMOUS_INTERVAL = 5 * 60 * 1000L;
+    private static volatile long lastAnonymous;
     private static final String ALIAS = "advanced-esl-github-sync-v1";
     private static final long MAX_FILE = 512L * 1024 * 1024, MAX_TOTAL = 2L * 1024 * 1024 * 1024;
     private static final int MAX_FILES = 800, MAX_MANIFEST = 2 * 1024 * 1024;
@@ -90,6 +95,8 @@ final class GameSync {
         WORK.execute(() -> perform(c, false, epoch));
     }
     private static void run(Context c, boolean auto) {
+        if (auto && !prefs(c).contains("ciphertext") && lastAnonymous != 0
+                && android.os.SystemClock.elapsedRealtime() - lastAnonymous < ANONYMOUS_INTERVAL) return;
         if (!RUNNING.compareAndSet(false, true)) return;
         perform(c, auto, generation);
     }
@@ -101,7 +108,7 @@ final class GameSync {
         try {
             check(c, auto, epoch);
             String token = loadToken(c);
-            if (token.isEmpty()) throw new SyncError("Önce salt okunur GitHub erişim anahtarını kaydedin.");
+            if (token.isEmpty()) lastAnonymous = android.os.SystemClock.elapsedRealtime();
             synchronize(c, token, auto, epoch);
         } catch (SyncError e) {
             status = e.getMessage();
@@ -118,7 +125,7 @@ final class GameSync {
         int pad = (int)(16 * owner.getResources().getDisplayMetrics().density);
         form.setPadding(pad, 0, pad, pad);
         TextView desc = new TextView(owner);
-        desc.setText("Ai-Games özel deposunun yayımlanmış oyun sürümleri. Yalnız bu özelliğe ayrılan siteye yazılır; mevcut siteler korunur. GitHub anahtarı için yalnız Ai-Games Contents: Read yetkisi gerekir.");
+        desc.setText("Ai-Games deposunun yayımlanmış oyun sürümleri. Yalnız bu özelliğe ayrılan siteye yazılır; mevcut siteler korunur. Depo herkese açık olduğu için anahtar gerekmez; boş bırakabilirsiniz.");
         form.addView(desc);
         TextView current = new TextView(owner);
         current.setText(status + "\nSürüm: " + p.getString("release", "—") + "\nSeçili site: " + (selected(owner) ? "ESL oyun sitesi" : "Diğer site"));
@@ -126,10 +133,10 @@ final class GameSync {
         EditText token = new EditText(owner);
         token.setSingleLine(true);
         token.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        token.setHint(p.contains("ciphertext") ? "Anahtar kayıtlı; değiştirmek için girin" : "GitHub erişim anahtarı");
+        token.setHint(p.contains("ciphertext") ? "Anahtar kayıtlı; değiştirmek için girin" : "GitHub anahtarı (isteğe bağlı)");
         form.addView(token);
         CheckBox auto = new CheckBox(owner);
-        auto.setText("60 saniyede bir otomatik eşitle");
+        auto.setText("Otomatik eşitle (5 dakikada bir; anahtarla 60 saniyede bir)");
         auto.setChecked(p.getBoolean("auto", false));
         form.addView(auto);
         android.widget.Button forget = new android.widget.Button(owner);
@@ -141,7 +148,7 @@ final class GameSync {
             }
             auto.setChecked(false);
             token.setText("");
-            token.setHint("GitHub erişim anahtarı");
+            token.setHint("GitHub anahtarı (isteğe bağlı)");
             status = "GitHub anahtarı kaldırıldı; oyun dosyaları korundu.";
         });
         form.addView(forget);
@@ -171,7 +178,6 @@ final class GameSync {
                     token.setText("");
                     token.setHint("Anahtar kayıtlı");
                 }
-                if (!p.contains("ciphertext")) throw new SyncError("Önce GitHub erişim anahtarını girin.");
                 configure(owner, auto.isChecked());
                 request(owner);
             } catch (SyncError e) { token.setError(e.getMessage()); }
@@ -259,7 +265,9 @@ final class GameSync {
                 throw new SyncError("Güvensiz indirme adresi reddedildi.");
             String host = url.getHost().toLowerCase(Locale.ROOT);
             boolean api = host.equals("api.github.com");
-            if (!api && !(asset && (host.equals("release-assets.githubusercontent.com")
+            boolean publicFile = asset && token.isEmpty() && address.startsWith(DOWNLOADS)
+                    && url.toString().startsWith(DOWNLOADS);
+            if (!api && !publicFile && !(asset && (host.equals("release-assets.githubusercontent.com")
                     || host.equals("objects.githubusercontent.com") || host.equals("github-releases.githubusercontent.com"))))
                 throw new SyncError("Beklenmeyen indirme sunucusu reddedildi.");
             HttpURLConnection conn = (HttpURLConnection)url.openConnection();
@@ -269,7 +277,7 @@ final class GameSync {
             conn.setRequestProperty("User-Agent","Rust-Web-Server-Advanced");
             conn.setRequestProperty("Accept", asset ? "application/octet-stream" : "application/vnd.github+json");
             if (api) {
-                conn.setRequestProperty("Authorization", "Bearer " + token);
+                if (!token.isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + token);
                 conn.setRequestProperty("X-GitHub-Api-Version","2022-11-28");
             }
             try {
@@ -279,7 +287,9 @@ final class GameSync {
                     String location = conn.getHeaderField("Location");
                     if (location == null) throw new SyncError("İndirme yönlendirmesi eksik.");
                     url = new URL(url,location);
-                } else throw new SyncError("GitHub HTTP " + code + ". Önceki sürüm korundu.");
+                } else if (token.isEmpty() && (code == 403 || code == 429))
+                    throw new SyncError("GitHub istek sınırı doldu. Bir saat içinde tekrar denenir; önceki sürüm korundu.");
+                else throw new SyncError("GitHub HTTP " + code + ". Önceki sürüm korundu.");
             } catch (Exception e) { conn.disconnect(); throw e; }
             conn.disconnect();
         }
@@ -299,14 +309,20 @@ final class GameSync {
     }
     private static final class Asset {
         final long id, size;
-        final String digest;
-        Asset(JSONObject o) throws Exception {
+        final String digest, publicUrl;
+        Asset(JSONObject o, String tag) throws Exception {
+            String name = o.getString("name");
+            publicUrl = name.matches("game-manifest\\.json|file-[0-9a-f]{64}") ? DOWNLOADS + tag + "/" + name : "";
             id = whole(o, "id"); size = whole(o, "size");
             digest = o.isNull("digest") ? "" : o.optString("digest","");
             if (id <= 0 || size < 0 || (!digest.isEmpty() && !digest.matches("sha256:[0-9a-f]{64}")))
                 throw new SyncError("Geçersiz GitHub sürüm varlığı.");
         }
-        String url() { return API + "/releases/assets/" + id; }
+        String url(String token) throws SyncError {
+            if (!token.isEmpty()) return API + "/releases/assets/" + id;
+            if (publicUrl.isEmpty()) throw new SyncError("Beklenmeyen sürüm dosyası adı.");
+            return publicUrl;
+        }
     }
     private static long whole(JSONObject o,String field) throws Exception {
         Object n = o.get(field);
@@ -394,14 +410,14 @@ final class GameSync {
                     "/assets?per_page=100&page="+page,token,false,4*1024*1024), StandardCharsets.UTF_8));
             for(int i=0;i<metadata.length();i++){
                 JSONObject a=metadata.getJSONObject(i);
-                if(assets.size()>=MAX_FILES+5 || assets.put(a.getString("name"),new Asset(a))!=null)
+                if(assets.size()>=MAX_FILES+5 || assets.put(a.getString("name"),new Asset(a,"game-deploy-"+id))!=null)
                     throw new SyncError("Tekrarlanan veya fazla GitHub sürüm varlığı.");
             }
             if(metadata.length()<100) break;
         }
         Asset ma=assets.get("game-manifest.json");
         if(ma==null || ma.size>MAX_MANIFEST) throw new SyncError("Oyun manifesti bulunamadı veya çok büyük.");
-        byte[] bytes=fetchBytes(ma.url(),token,true,MAX_MANIFEST);
+        byte[] bytes=fetchBytes(ma.url(token),token,true,MAX_MANIFEST);
         if(bytes.length!=ma.size || (!ma.digest.isEmpty() && !ma.digest.equals("sha256:"+hash(bytes))))
             throw new SyncError("Oyun manifesti doğrulanamadı.");
         JSONObject manifest=new JSONObject(new String(bytes,StandardCharsets.UTF_8));
@@ -492,7 +508,7 @@ final class GameSync {
     }
     private static void download(Context c,String token,boolean auto,long epoch,Entry e,File blob) throws Exception {
         File temp=new File(blob.getParentFile(),e.hash+".part");
-        HttpURLConnection conn=connect(e.asset.url(),token,true);
+        HttpURLConnection conn=connect(e.asset.url(token),token,true);
         try{
             try(InputStream in=conn.getInputStream();FileOutputStream out=new FileOutputStream(temp)){
                 byte[] buf=new byte[65536];int n;long written=0;

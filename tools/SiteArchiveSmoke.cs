@@ -80,6 +80,7 @@ internal static class SiteArchiveSmoke
         internal string Id = new string('a', 40);
         internal string Index = "<html>v1</html>";
         internal bool Corrupt;
+        internal bool Anonymous;
         internal int Downloads;
         internal bool CrossHostWithoutToken;
         private const string Js = "console.log(1);";
@@ -112,7 +113,26 @@ internal static class SiteArchiveSmoke
                 CrossHostWithoutToken = true;
                 return System.Threading.Tasks.Task.FromResult(Response(Bytes(Js)));
             }
-            Assert(uri.Host == "api.github.com" && request.Headers.Authorization != null &&
+            if (Anonymous)
+            {
+                // Herkese açık depo: hiçbir istekte anahtar olmamalı, dosyalar API dışından inmeli.
+                Assert(request.Headers.Authorization == null, "Anonymous game sync sent a credential.");
+                Assert(!path.Contains("/releases/assets/"), "Anonymous game sync used the rate-limited asset API.");
+                var prefix = "/topgun1111/Ai-Games/releases/download/game-deploy-" + Id + "/";
+                if (uri.Host == "github.com" && path.StartsWith(prefix))
+                {
+                    var name = path.Substring(prefix.Length);
+                    if (name == "game-manifest.json") return System.Threading.Tasks.Task.FromResult(Response(manifest));
+                    Downloads++;
+                    if (name == files[0].asset) return System.Threading.Tasks.Task.FromResult(Response(Bytes(Index)));
+                    Assert(name == files[1].asset, "Unexpected public asset name.");
+                    var moved = new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.Found);
+                    moved.Headers.Location = new Uri("https://release-assets.githubusercontent.com/test");
+                    return System.Threading.Tasks.Task.FromResult(moved);
+                }
+                Assert(uri.Host == "api.github.com", "Unexpected anonymous host.");
+            }
+            else Assert(uri.Host == "api.github.com" && request.Headers.Authorization != null &&
                 request.Headers.Authorization.Parameter == "fake_test_token", "Missing expected synthetic credential.");
             if (path.EndsWith("/releases"))
             {
@@ -178,6 +198,13 @@ internal static class SiteArchiveSmoke
             try { GameDeployment.Sync(game, "fake_test_token", false, token, client).GetAwaiter().GetResult(); }
             catch (InvalidDataException) { rejected = true; }
             Assert(rejected && GameDeployment.Active(game) == b, "Corrupt game download changed the live selector.");
+        }
+        var anonymousGame = Path.Combine(root, "managed-game-anonymous");
+        using (var handler = new MockGameTransport { Anonymous = true })
+        using (var client = new System.Net.Http.HttpClient(handler))
+        {
+            var open = GameDeployment.Sync(anonymousGame, "", false, token, client).GetAwaiter().GetResult();
+            Assert(open.Downloaded == 2 && GameDeployment.Active(anonymousGame) == handler.Id, "Key-free game sync failed.");
         }
         var hash = new string('a', 64);
         var invalid = new GameDeployment.Manifest { schema = 1, releaseId = new string('a', 40),

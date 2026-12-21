@@ -48,6 +48,7 @@ Sıra: 1 → 2 → 3 → 6 → 4 → 5 → 7.
 - Otomatik PC→telefon geçişi YOK; yalnız tasarım var: `docs/ESL_GAME_FAILOVER_AUDIT.md` (HA3-HA6 bekliyor).
 - "ESL GitHub eşitleme" (`GameSync.java`, `windows/desktop/GameDeployment.cs`) Ai-Games deposunun doğrulanmış sürümlerini indirir. 0.2.16'dan itibaren `.php` kabul eder; 0.2.15 böyle bir sürümü reddeder.
 - Sıra: 0.2.16'yı telefona ve PC'ye kur → Ai-Games PR #5'i birleştir (oyun listesi `index.php`) → cihazda dene.
+- Ai-Games deposu HERKESE AÇIK (eski notlardaki "private" yanlış): 0.2.17'den itibaren eşitleme anahtarsız çalışır (5 dk aralık, dosyalar `releases/download` adresinden). 0.2.17 kodu dalda, sürüm henüz yayınlanmadı.
 - "GitHub'dan siteyi çek" ham kaynak kodu indirir; oyunlar için o değil, ESL eşitleme kullanılır. Kod 6 düzeltmesi gerçek telefonda henüz doğrulanmadı.
 
 ## 6. Nasıl çalışılır

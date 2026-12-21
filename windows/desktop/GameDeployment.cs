@@ -26,6 +26,8 @@ internal sealed partial class ServerWindow
     private readonly System.Windows.Forms.Timer gameSyncTimer = new System.Windows.Forms.Timer { Interval = 60000 };
     private CancellationTokenSource currentGameSync;
     private bool gameSyncEnabled;
+    // Anahtarsız API sınırı IP başına saatte 60 istek: otomatik kontrol 5 dakikada bir yapılır.
+    private DateTime lastAnonymousSync = DateTime.MinValue;
     private string gameSyncStatus = "Kapalı";
     private ToolStripMenuItem gameSyncMenu;
 
@@ -65,11 +67,11 @@ internal sealed partial class ServerWindow
     private void SaveGameSync(bool enabled, string token)
     {
         if (enabled && token.Length == 0) token = ReadGameSyncToken();
-        if (enabled && !Regex.IsMatch(token, @"\A[A-Za-z0-9_]{8,512}\z"))
-            throw new ArgumentException("Ai-Games deposuna okuma erişimi olan GitHub tokeni gerekli.");
+        if (enabled && token.Length != 0 && !Regex.IsMatch(token, @"\A[A-Za-z0-9_]{8,512}\z"))
+            throw new ArgumentException("GitHub tokeni biçimi geçersiz. Depo herkese açık; alanı boş bırakabilirsiniz.");
         using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))
         {
-            if (enabled)
+            if (enabled && token.Length != 0)
                 key.SetValue("GameSyncToken", ProtectedData.Protect(Encoding.UTF8.GetBytes(token),
                     null, DataProtectionScope.CurrentUser), RegistryValueKind.Binary);
             else key.DeleteValue("GameSyncToken", false);
@@ -77,6 +79,7 @@ internal sealed partial class ServerWindow
         }
         if (currentGameSync != null) currentGameSync.Cancel();
         gameSyncEnabled = enabled;
+        lastAnonymousSync = DateTime.MinValue;
         SetGameSyncStatus(enabled ? "Eşitleme etkin" : "Kapalı");
     }
 
@@ -88,7 +91,7 @@ internal sealed partial class ServerWindow
         using (var refresh = new System.Windows.Forms.Timer { Interval = 500 })
         {
             var enable = new CheckBox { Left = 18, Top = 62, Width = 490,
-                Text = "Her 60 saniyede yeni oyun sürümünü kontrol et", Checked = gameSyncEnabled };
+                Text = "Yeni oyun sürümünü otomatik kontrol et (5 dakikada bir)", Checked = gameSyncEnabled };
             var secret = new TextBox { Left = 18, Top = 112, Width = 500, UseSystemPasswordChar = true,
                 AccessibleName = "GitHub token" };
             var info = MakeLabel("", 18, 170, 500, 64, 10, Ink, false);
@@ -127,7 +130,7 @@ internal sealed partial class ServerWindow
             };
             window.Controls.AddRange(new Control[] {
                 MakeLabel("Kaynak: topgun1111/Ai-Games (yayın paketleri)",18,16,510,27,11,Ink,true),
-                enable, MakeLabel("Salt okunur depo tokeni (boş: kayıtlı tokeni koru)",18,87,500,22,10,Ink,true),
+                enable, MakeLabel("GitHub tokeni (isteğe bağlı; depo herkese açık)",18,87,500,22,10,Ink,true),
                 secret, MakeLabel("Token Windows kullanıcı hesabıyla şifrelenir. Kapatmak tokeni siler.",18,140,500,24,9,Muted,false),
                 info, MakeLabel("Yalnızca ayrı yönetilen oyun klasörü güncellenir.",18,235,500,20,9,Muted,false),
                 save, pull, select
@@ -144,11 +147,20 @@ internal sealed partial class ServerWindow
         if (!gameSyncEnabled || currentGameSync != null || IsDisposed || exiting) return;
         var cancellation = new CancellationTokenSource(TimeSpan.FromMinutes(30));
         currentGameSync = cancellation;
+        var previousStatus = gameSyncStatus;
         SetGameSyncStatus("GitHub kontrol ediliyor…");
         try
         {
             var token = ReadGameSyncToken();
-            if (token.Length == 0) throw new InvalidOperationException("Token missing");
+            if (token.Length == 0)
+            {
+                if (!force && DateTime.UtcNow - lastAnonymousSync < TimeSpan.FromMinutes(5))
+                {
+                    SetGameSyncStatus(previousStatus);
+                    return;
+                }
+                lastAnonymousSync = DateTime.UtcNow;
+            }
             var result = await Task.Run(() => GameDeployment.Sync(GameSyncDirectory, token, force, cancellation.Token));
             if (gameSyncEnabled && !IsDisposed && !cancellation.IsCancellationRequested)
             {
@@ -179,6 +191,8 @@ internal sealed partial class ServerWindow
 internal static class GameDeployment
 {
     private const string Api = "https://api.github.com/repos/topgun1111/Ai-Games/";
+    // Depo herkese açık: token yoksa dosyalar API sınırına takılmayan bu adresten iner.
+    private const string Downloads = "https://github.com/topgun1111/Ai-Games/releases/download/";
     private const string TagPrefix = "game-deploy-";
     private const int MaxFiles = 800;
     private const long MaxFile = 512L * 1024 * 1024;
@@ -358,12 +372,13 @@ internal static class GameDeployment
         {
             if (!url.IsAbsoluteUri || url.Scheme != "https" || url.Port != 443 || url.UserInfo.Length != 0 ||
                 !(url.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase) ||
+                    (token.Length == 0 && url.AbsoluteUri.StartsWith(Downloads, StringComparison.Ordinal)) ||
                     url.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException("Unexpected GitHub download host");
             using (var request = new HttpRequestMessage(HttpMethod.Get, url))
             {
                 request.Headers.Accept.ParseAdd(accept);
-                if (allowToken && url.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase))
+                if (token.Length != 0 && allowToken && url.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase))
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                 var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation);
                 var status = (int)response.StatusCode;
@@ -419,13 +434,21 @@ internal static class GameDeployment
             .Deserialize<T>(new UTF8Encoding(false, true).GetString(raw));
     }
 
-    private static async Task Download(HttpClient client, Asset asset, string path, Entry entry,
+    private static string AssetUrl(string id, Asset asset, string token)
+    {
+        if (token.Length != 0) return Api + "releases/assets/" + asset.id.ToString(CultureInfo.InvariantCulture);
+        if (!Regex.IsMatch(asset.name, @"\A(game-manifest\.json|file-[0-9a-f]{64})\z"))
+            throw new InvalidDataException("Unexpected release asset name");
+        return Downloads + TagPrefix + id + "/" + asset.name;
+    }
+
+    private static async Task Download(HttpClient client, string id, Asset asset, string path, Entry entry,
         string token, CancellationToken cancellation)
     {
         var pending = path + "." + Guid.NewGuid().ToString("N") + ".pending";
         try
         {
-            using (var response = await Request(client, new Uri(Api + "releases/assets/" + asset.id.ToString(CultureInfo.InvariantCulture)),
+            using (var response = await Request(client, new Uri(AssetUrl(id, asset, token)),
                 token, "application/octet-stream", cancellation))
             using (var input = await response.Content.ReadAsStreamAsync())
             using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -493,8 +516,7 @@ internal static class GameDeployment
             Asset manifestAsset;
             if (!releaseAssets.TryGetValue(ManifestName, out manifestAsset) || manifestAsset.size > MaxJson)
                 throw new InvalidDataException("Missing release manifest");
-            var manifestBytes = await ReadJson(client, Api + "releases/assets/" +
-                manifestAsset.id.ToString(CultureInfo.InvariantCulture), token, "application/octet-stream", cancellation);
+            var manifestBytes = await ReadJson(client, AssetUrl(id, manifestAsset, token), token, "application/octet-stream", cancellation);
             if (manifestBytes.LongLength != manifestAsset.size) throw new InvalidDataException("Manifest length mismatch");
             using (var sha = SHA256.Create())
             {
@@ -529,7 +551,7 @@ internal static class GameDeployment
                         var blob = Path.Combine(cache, file.sha256);
                         if (!Matches(blob, file, cancellation))
                         {
-                            await Download(client, releaseAssets[file.asset], blob, file, token, cancellation);
+                            await Download(client, id, releaseAssets[file.asset], blob, file, token, cancellation);
                             downloaded++;
                         }
                         var target = EntryPath(stage, file.path);
