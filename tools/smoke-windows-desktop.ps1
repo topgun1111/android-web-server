@@ -59,15 +59,17 @@ public static class DesktopSmoke {
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window, int command);
 
-    public static void CloseWindow(IntPtr window) {
-        if (!PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero))
-            throw new InvalidOperationException("Window close could not be queued.");
+    public static void ClickWindowClose(IntPtr window) {
+        // Title-bar X sends WM_SYSCOMMAND / SC_CLOSE (UserClosing).
+        // A bare WM_CLOSE is classified by WinForms as an external shutdown.
+        if (!PostMessage(window, 0x0112, (IntPtr)0xF060, IntPtr.Zero))
+            throw new InvalidOperationException("Window close command could not be queued.");
     }
 
     public static void RestoreForTest(IntPtr window) {
         // Restore the HWND for the remaining existing smoke checks without
         // depending on the shell tray layout on the hosted Windows runner.
-        ShowWindowAsync(window, 9);
+        ShowWindowAsync(window, 5); // SW_SHOW produces WM_SHOWWINDOW for the hidden form.
     }
 
     private static IntPtr Find(IntPtr parent, string classPart, string label) {
@@ -122,7 +124,7 @@ public static class DesktopSmoke {
     $window = $process.MainWindowHandle
     $beforeClose = @(Get-RunnerProcess $process.Id)
     if ($beforeClose.Count -ne 1) { throw 'Expected one runner before closing to the tray.' }
-    [DesktopSmoke]::CloseWindow($window)
+    [DesktopSmoke]::ClickWindowClose($window)
     $deadline = [DateTime]::UtcNow.AddSeconds(5)
     do {
         if ($process.HasExited) { throw 'Closing the active window exited the desktop application.' }

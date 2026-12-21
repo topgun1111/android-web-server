@@ -38,6 +38,12 @@ public final class WebService extends Service {
     private final Handler notificationHandler = new Handler(Looper.getMainLooper());
     private volatile String notificationLocalState = "PHP hazırlanıyor…";
     private String lastNotification;
+    private static final long PUBLIC_PROBE_INTERVAL_MS = 30000;
+    // These fields are owned by the notification Handler on the main thread.
+    private String publicHost = "", publicResult = "";
+    private boolean publicProbeInFlight;
+    private long nextPublicProbe;
+    private int publicGeneration;
     private final Runnable notificationRefresh = new Runnable() {
         @Override public void run() {
             // This belongs to the foreground service, not the Activity.
@@ -158,35 +164,95 @@ public final class WebService extends Service {
                 .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.getPackageName());
     }
 
-    private String notificationText() {
-        // Only include known server-state messages, not raw PHP output (which may be sensitive).
-        boolean localReady = ready && port > 0;
-        String local = localReady
-                ? "Yerel: http://127.0.0.1:" + port + (degraded ? " · PHP yeniden başlatılıyor" : " · Hazır")
-                : "Yerel: " + notificationLocalState;
-        String tunnel = TunnelManager.status;
-        String publicDetail = "";
-        // Display only the configured HTTPS host. Never display any credentials or URL query.
+    private String configuredPublicHost() {
+        // Check/display only the configured HTTPS host; never use credentials, a query, or a redirect.
         try {
             java.net.URI url = new java.net.URI(TunnelManager.address(this));
             if ("https".equalsIgnoreCase(url.getScheme()) && url.getHost() != null && url.getUserInfo() == null
                     && url.getPort() == -1 && url.getQuery() == null && url.getFragment() == null
                     && (url.getPath().isEmpty() || url.getPath().equals("/"))) {
-                publicDetail = "\nHTTPS (genel erişim doğrulanmadı): https://" + url.getHost();
+                return "https://" + url.getHost();
             }
         } catch (java.net.URISyntaxException ignored) {}
-        return local + "\n" + tunnel
+        return "";
+    }
+
+    private boolean internetConnected() {
+        return ready && !degraded && TunnelManager.active && TunnelManager.wanted
+                && TunnelManager.connectorReady && TunnelManager.originReady;
+    }
+
+    private String internetLabel() {
+        if (!internetConnected()) return "İNTERNET: ÇEVRİMDIŞI";
+        if (publicHost.isEmpty()) return "İNTERNET: DOĞRULANAMADI";
+        return "İNTERNET: " + (publicResult.isEmpty() ? "KONTROL EDİLİYOR" : publicResult);
+    }
+
+    private void refreshPublicStatus() {
+        String host = internetConnected() ? configuredPublicHost() : "";
+        if (!host.equals(publicHost)) {
+            publicHost = host;
+            publicResult = "";
+            nextPublicProbe = 0;
+            publicGeneration++;
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (host.isEmpty() || publicProbeInFlight || now < nextPublicProbe) return;
+        publicProbeInFlight = true;
+        nextPublicProbe = now + PUBLIC_PROBE_INTERVAL_MS;
+        final int generation = publicGeneration;
+        Thread probe = new Thread(() -> {
+            String result = probePublicHost(host);
+            notificationHandler.post(() -> {
+                publicProbeInFlight = false;
+                if (!cancelled && active && running == WebService.this && generation == publicGeneration
+                        && internetConnected() && host.equals(configuredPublicHost())) {
+                    publicResult = result;
+                    refreshNotification();
+                }
+            });
+        }, "public-https-health");
+        probe.setDaemon(true);
+        probe.start();
+    }
+
+    private static String probePublicHost(String host) {
+        javax.net.ssl.HttpsURLConnection connection = null;
+        try {
+            connection = (javax.net.ssl.HttpsURLConnection) new java.net.URL(host + "/").openConnection();
+            connection.setConnectTimeout(4500);
+            connection.setReadTimeout(4500);
+            connection.setInstanceFollowRedirects(false);
+            connection.setUseCaches(false);
+            connection.setRequestProperty("Cache-Control", "no-cache");
+            connection.setRequestMethod("HEAD");
+            int code = connection.getResponseCode();
+            if (code >= 200 && code < 400) return "ÇEVRİMİÇİ";
+            if (code >= 500) return "ÇEVRİMDIŞI (HTTP " + code + ")";
+            return "DOĞRULANAMADI (HTTP " + code + ")";
+        } catch (IOException | RuntimeException unreachable) {
+            return "ÇEVRİMDIŞI";
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private String notificationText() {
+        boolean localReady = ready && port > 0;
+        String local = localReady
+                ? "Yerel: http://127.0.0.1:" + port + (degraded ? " · PHP yeniden başlatılıyor" : " · Hazır")
+                : "Yerel: " + notificationLocalState;
+        String tunnel = TunnelManager.status.replace(" · Genel adres doğrulanmadı", "");
+        String host = configuredPublicHost();
+        return internetLabel() + "\n" + local + "\n" + tunnel
                 + (TunnelManager.active || TunnelManager.wanted ? " · Yeniden deneme: " + TunnelManager.retries : "")
-                + publicDetail;
+                + (host.isEmpty() ? "" : "\nHTTPS: " + host);
     }
 
     private String notificationSummary() {
         String local = ready && port > 0 ? "Yerel: " + port + (degraded ? " (PHP bekleniyor)" : " hazır")
                 : "Yerel sunucu hazırlanıyor";
-        String internet = TunnelManager.connectorReady
-                ? (TunnelManager.originReady && ready && !degraded ? "Cloudflare bağlı" : "Cloudflare bağlı, yerel yanıt bekleniyor")
-                : (TunnelManager.active || TunnelManager.wanted ? "Cloudflare bekleniyor" : "İnternet kapalı");
-        return local + " · " + internet;
+        return local + (TunnelManager.connectorReady ? " · Cloudflare bağlı" : " · Cloudflare bağlı değil");
     }
 
     private Notification buildNotification(String summary, String detail) {
@@ -194,7 +260,7 @@ public final class WebService extends Service {
                 new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification.Builder builder = new Notification.Builder(this, SERVER_CHANNEL)
-                .setContentTitle(getString(R.string.app_name))
+                .setContentTitle(internetLabel())
                 .setContentText(summary)
                 .setStyle(new Notification.BigTextStyle().bigText(detail))
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
@@ -216,6 +282,7 @@ public final class WebService extends Service {
             lastNotification = null;
             return;
         }
+        refreshPublicStatus();
         String detail = notificationText();
         String summary = notificationSummary();
         String snapshot = summary + "\n" + detail;

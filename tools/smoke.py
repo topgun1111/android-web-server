@@ -169,22 +169,21 @@ for _ in range(10):
 else:
     raise AssertionError("Effective OPcache startup probe missing")
 
-def server_notification_dump():
-    """Return Advanced's active notification record, excluding the history/archive."""
-    lines = adb("shell", "dumpsys", "notification", "--noredact").splitlines()
+def active_server_notification(dump):
+    """Identify the running Advanced notification, not enqueued or archived ones."""
     in_records = False
-    heading_indent = 0
     matching = False
     record = []
-    for line in lines:
+    for line in dump.splitlines():
         stripped = line.strip()
-        if stripped == "Notification List:":
-            in_records = True
-            heading_indent = len(line) - len(line.lstrip())
-            continue
         if not in_records:
+            if stripped == "Notification List:":
+                in_records = True
             continue
-        if stripped and len(line) - len(line.lstrip()) <= heading_indent:
+        # AOSP prints the record header at the SAME indentation as the list
+        # heading and separates the active notification section with a blank line.
+        # Expanded notification text may also contain unindented newlines.
+        if not stripped:
             break
         if stripped.startswith("NotificationRecord("):
             if matching:
@@ -195,6 +194,10 @@ def server_notification_dump():
     return "\n".join(record)
 
 
+def server_notification_dump():
+    return active_server_notification(adb("shell", "dumpsys", "notification", "--noredact"))
+
+
 # The service notification must outlive MainActivity being backgrounded, and show
 # the real bound port rather than the preferred/default port or stale startup text.
 # APKs above are installed with -g, including Android 13+ notification permission.
@@ -202,10 +205,11 @@ adb("shell", "input", "keyevent", "KEYCODE_HOME")
 deadline = time.monotonic() + 15
 while time.monotonic() < deadline:
     dump = server_notification_dump()
-    if f"Yerel: http://127.0.0.1:{ADVANCED_PORT}" in dump and "İnternet erişimi kapalı" in dump:
+    if f"http://127.0.0.1:{ADVANCED_PORT}" in dump and "İNTERNET: ÇEVRİMDIŞI" in dump:
         break
     time.sleep(0.5)
 else:
+    print("Active Advanced notification record:", dump or "(not found)")
     raise AssertionError("Running server notification did not show local and internet connection details")
 with urllib.request.urlopen(f"http://127.0.0.1:{ADVANCED_PORT}/", timeout=3) as response:
     assert response.read() == b"php-OK", "Server stopped when activity entered background"
