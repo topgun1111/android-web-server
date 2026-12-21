@@ -21,6 +21,7 @@ public final class MainActivity extends Activity {
     private static final int IMPORT = 7, ALLOW_INSTALL = 8, BACKUP = 9, RESTORE = 10, FTP_EXPORT = 11, LOCAL_FOLDER = 12, ALL_FILES = 13, SETTINGS_EXPORT = 14, SETTINGS_IMPORT = 15;
     static final int LOG_EXPORT = 16;
     static final int SITES_FOLDER = 17, BACKUP_FOLDER = 18;
+    private static final int SERVER_NOTIFICATION_PERMISSION = 19;
     private SitesScreen sites;
     private BackupScreen backupScreen;
     private MonitorScreen monitor;
@@ -52,7 +53,7 @@ public final class MainActivity extends Activity {
     private Button[] tabs;
     private int selectedTab;
     private Button start, importSite, pullSite, update, openSite, check, backups, ftpSite, ftpLog;
-    private Button exportSettings, importSettings, performanceProfile;
+    private Button exportSettings, importSettings, performanceProfile, notificationPermission;
     private static void updateText(TextView view, String text) {
         if (!text.contentEquals(view.getText())) {
             view.setText(text);
@@ -170,6 +171,17 @@ public final class MainActivity extends Activity {
         add(pages[0], "Siteler", view -> { if (sites == null) sites = new SitesScreen(this); sites.open(); });
         add(pages[0], "Yedekleme", view -> { if (backupScreen == null) backupScreen = new BackupScreen(this); backupScreen.open(); });
         add(pages[0], "Arka planda çalışma", view -> showBackground());
+        notificationPermission = add(pages[0], "Sunucu bildirimi iznini aç", view -> {
+            if (requestServerNotificationPermissionOnce()) return;
+            if (Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                    && shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS)) {
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, SERVER_NOTIFICATION_PERMISSION);
+            } else {
+                startActivity(WebService.notificationSettings(this));
+            }
+        });
+        notificationPermission.setVisibility(WebService.notificationEnabled(this) ? View.GONE : View.VISIBLE);
         CheckBox boot = new CheckBox(this);
         boot.setText("Telefon açılınca sunucuyu başlat");
         boot.setChecked(BootReceiver.enabled(this));
@@ -245,6 +257,7 @@ public final class MainActivity extends Activity {
         setContentView(layout);
         selectTab(saved == null ? 0 : saved.getInt("tab", 0));
         if (saved == null) startFromNotification(getIntent());
+        if (WebService.active) requestServerNotificationPermissionOnce();
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -281,6 +294,24 @@ public final class MainActivity extends Activity {
         try { RuntimeFiles.requireExternal(this); } catch (java.io.IOException e) { WebService.status = e.getMessage(); return; }
         if (!RuntimeFiles.site(this).isDirectory()) { WebService.status = "Önce site klasörünü seçin veya ZIP dosyasını aktarın."; return; }
         startForegroundService(new Intent(this, WebService.class));
+        requestServerNotificationPermissionOnce();
+    }
+
+    private boolean requestServerNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < 33 ||
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+            return false;
+        android.content.SharedPreferences settings = getSharedPreferences("server", MODE_PRIVATE);
+        if (settings.getBoolean("serverNotificationPermissionAsked", false)) return false;
+        settings.edit().putBoolean("serverNotificationPermissionAsked", true).apply();
+        requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, SERVER_NOTIFICATION_PERMISSION);
+        return true;
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == SERVER_NOTIFICATION_PERMISSION)
+            notificationPermission.setVisibility(WebService.notificationEnabled(this) ? View.GONE : View.VISIBLE);
     }
 
     private void selectTab(int index) {
@@ -1114,6 +1145,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        notificationPermission.setVisibility(WebService.notificationEnabled(this) ? View.GONE : View.VISIBLE);
         resumed = true;
         if (monitor != null) monitor.onActivityResumed();
         handler.removeCallbacks(refresh);

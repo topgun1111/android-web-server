@@ -56,6 +56,19 @@ public static class DesktopSmoke {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr unused, string text);
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window, int command);
+
+    public static void CloseWindow(IntPtr window) {
+        if (!PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero))
+            throw new InvalidOperationException("Window close could not be queued.");
+    }
+
+    public static void RestoreForTest(IntPtr window) {
+        // Restore the HWND for the remaining existing smoke checks without
+        // depending on the shell tray layout on the hosted Windows runner.
+        ShowWindowAsync(window, 9);
+    }
 
     private static IntPtr Find(IntPtr parent, string classPart, string label) {
         IntPtr result = IntPtr.Zero;
@@ -103,6 +116,34 @@ public static class DesktopSmoke {
         }
     } until ($online -or [DateTime]::UtcNow -gt $deadline)
     if (-not $online) { throw 'The desktop Start button did not serve the PHP fixture.' }
+
+    # Tray=0 above models an existing installation. Closing X while active
+    # must still hide the window and leave the exact same server running.
+    $window = $process.MainWindowHandle
+    $beforeClose = @(Get-RunnerProcess $process.Id)
+    if ($beforeClose.Count -ne 1) { throw 'Expected one runner before closing to the tray.' }
+    [DesktopSmoke]::CloseWindow($window)
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    do {
+        if ($process.HasExited) { throw 'Closing the active window exited the desktop application.' }
+        if (-not [DesktopSmoke]::IsWindowVisible($window)) { break }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ([DesktopSmoke]::IsWindowVisible($window)) { throw 'Closing the active window did not hide it.' }
+    $response = Invoke-WebRequest -Uri 'http://127.0.0.1:8091/' -TimeoutSec 2
+    $afterClose = @(Get-RunnerProcess $process.Id)
+    if ($response.Content -ne 'desktop-fixture' -or $afterClose.Count -ne 1 -or
+        $afterClose[0].ProcessId -ne $beforeClose[0].ProcessId) {
+        throw 'Closing to the tray interrupted or restarted the PHP server.'
+    }
+    Write-Host 'Closing the active desktop window hid it without stopping PHP.'
+    [DesktopSmoke]::RestoreForTest($window)
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    while (-not [DesktopSmoke]::IsWindowVisible($window) -and [DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not [DesktopSmoke]::IsWindowVisible($window)) { throw 'Could not restore the desktop smoke-test window.' }
+    $process.Refresh()
 
     # P2.4 bekçi: çalıştırıcı beklenmedik şekilde ölürse uygulama ~5 sn sonra yeniden başlatır.
     $runner = @(Get-RunnerProcess $process.Id)

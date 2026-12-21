@@ -168,6 +168,49 @@ for _ in range(10):
     time.sleep(.5)
 else:
     raise AssertionError("Effective OPcache startup probe missing")
+
+def server_notification_dump():
+    """Return Advanced's active notification record, excluding the history/archive."""
+    lines = adb("shell", "dumpsys", "notification", "--noredact").splitlines()
+    in_records = False
+    heading_indent = 0
+    matching = False
+    record = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped == "Notification List:":
+            in_records = True
+            heading_indent = len(line) - len(line.lstrip())
+            continue
+        if not in_records:
+            continue
+        if stripped and len(line) - len(line.lstrip()) <= heading_indent:
+            break
+        if stripped.startswith("NotificationRecord("):
+            if matching:
+                break
+            matching = (f"pkg={PACKAGE} " in stripped and re.search(r"\bid=1\b", stripped) is not None)
+        if matching:
+            record.append(line)
+    return "\n".join(record)
+
+
+# The service notification must outlive MainActivity being backgrounded, and show
+# the real bound port rather than the preferred/default port or stale startup text.
+# APKs above are installed with -g, including Android 13+ notification permission.
+adb("shell", "input", "keyevent", "KEYCODE_HOME")
+deadline = time.monotonic() + 15
+while time.monotonic() < deadline:
+    dump = server_notification_dump()
+    if f"Yerel: http://127.0.0.1:{ADVANCED_PORT}" in dump and "İnternet erişimi kapalı" in dump:
+        break
+    time.sleep(0.5)
+else:
+    raise AssertionError("Running server notification did not show local and internet connection details")
+with urllib.request.urlopen(f"http://127.0.0.1:{ADVANCED_PORT}/", timeout=3) as response:
+    assert response.read() == b"php-OK", "Server stopped when activity entered background"
+open_app(PACKAGE)
+print("Persistent server notification shows connection details while activity is backgrounded")
 if stable_apk:
     with urllib.request.urlopen("http://127.0.0.1:8080/", timeout=3) as response:
         assert response.read() == b"stable-only"
@@ -182,8 +225,14 @@ if stable_apk:
 if legacy_apk:
     print("Legacy and Advanced APKs are installed side by side with separate site data")
 
-# Verify a shared-storage site is served in place, including PHP writes.
+# Verify that explicit Stop clears the persistent notification as well as the listener.
 stop_site()
+deadline = time.monotonic() + 10
+while server_notification_dump():
+    assert time.monotonic() < deadline, "Foreground notification remained after explicit Stop"
+    time.sleep(.5)
+
+# Verify a shared-storage site is served in place, including PHP writes.
 adb("shell", "am", "force-stop", PACKAGE)
 adb("shell", "appops", "set", PACKAGE, "MANAGE_EXTERNAL_STORAGE", "allow")
 external = "/storage/emulated/0/Documents/aws-smoke-site"

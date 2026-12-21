@@ -52,12 +52,15 @@ internal sealed partial class ServerWindow
             if (tunnelReady && !string.IsNullOrEmpty(tunnelAddress)) Clipboard.SetText(tunnelAddress);
             else ShowError("Önce tüneli bağlayın.");
         });
-        useTray = new ToolStripMenuItem("Kapatırken sistem tepsisine küçült") { CheckOnClick = true };
+        useTray = new ToolStripMenuItem("Sunucu kapalıyken de sistem tepsisine küçült")
+            { CheckOnClick = true, Checked = true };
         useTray.CheckedChanged += delegate { SaveSettings(); };
         hosting.DropDownItems.Add(useTray);
         launchAtSignIn = new ToolStripMenuItem("Windows açılışında çalıştır");
         launchAtSignIn.Click += delegate { SetLaunchAtSignIn(); };
         hosting.DropDownItems.Add(launchAtSignIn);
+        hosting.DropDownItems.Add(new ToolStripSeparator());
+        hosting.DropDownItems.Add("Çıkış (sunucuyu durdur)", null, delegate { RequestExit(); });
         actions.Items.Add(hosting);
 
         using (var key = Registry.CurrentUser.OpenSubKey(RegistryPath))
@@ -65,7 +68,7 @@ internal sealed partial class ServerWindow
             if (key != null)
             {
                 useLan.Checked = Equals(key.GetValue("Lan"), 1);
-                useTray.Checked = Equals(key.GetValue("Tray"), 1);
+                useTray.Checked = Equals(key.GetValue("Tray", 1), 1);
             }
         }
         using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
@@ -73,7 +76,7 @@ internal sealed partial class ServerWindow
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("Pencereyi aç", null, delegate { RestoreWindow(); });
-        menu.Items.Add("Çıkış", null, delegate { exiting = true; Close(); });
+        menu.Items.Add("Çıkış (sunucuyu durdur)", null, delegate { RequestExit(); });
         tray = new NotifyIcon { Icon = Icon ?? SystemIcons.Application, Text = "Rust Web Server Advanced", ContextMenuStrip = menu };
         tray.DoubleClick += delegate { RestoreWindow(); };
         FormClosed += delegate { StopTunnel(); tray.Dispose(); };
@@ -94,6 +97,17 @@ internal sealed partial class ServerWindow
             }
         }
         catch (Exception error) { ShowError(error.Message); }
+    }
+
+    private void RequestExit()
+    {
+        if (changing)
+        {
+            ShowError("Sunucu durduruluyor. İşlem bitince tekrar çıkın.");
+            return;
+        }
+        exiting = true;
+        Close();
     }
 
     private void HideToTray()

@@ -295,18 +295,25 @@ internal sealed partial class ServerWindow : Form
 
     private async void CloseWindow(object sender, FormClosingEventArgs args)
     {
-        if (!exiting && useTray.Checked && args.CloseReason == CloseReason.UserClosing)
+        // Closing the window must not interrupt a running or recovering server, even
+        // for existing installations that previously stored Tray=0.
+        if (!exiting && args.CloseReason == CloseReason.UserClosing
+            && (server != null || restartPending || changing || useTray.Checked))
         {
             args.Cancel = true;
             HideToTray();
             return;
         }
-        if (changing && server == null) { args.Cancel = true; return; }
+        if (changing) { args.Cancel = true; return; }
+        // Real exit (including an OS-requested shutdown or update). A follow-up
+        // Close after the asynchronous stop must not be intercepted by the tray.
+        exiting = true;
+        CancelRestart();
         if (server == null) return;
         args.Cancel = true;
-        if (changing) return;
         await StopServer();
         if (server == null) BeginInvoke((Action)Close);
+        else exiting = false;
     }
 
     private void ShowError(string text)

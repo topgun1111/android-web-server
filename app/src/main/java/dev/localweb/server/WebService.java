@@ -3,6 +3,9 @@ package dev.localweb.server;
 import android.app.*;
 import android.content.Intent;
 import android.os.IBinder;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.content.Context;
 import java.io.*;
@@ -28,6 +31,23 @@ public final class WebService extends Service {
     static volatile String status = "Sunucu kapalı";
     private static volatile WebService running;
     private PowerManager.WakeLock cpuWakeLock;
+
+    private static final int SERVER_NOTIFICATION_ID = 1;
+    private static final String SERVER_CHANNEL = "server";
+    private static final long NOTIFICATION_INTERVAL_MS = 1500;
+    private final Handler notificationHandler = new Handler(Looper.getMainLooper());
+    private volatile String notificationLocalState = "PHP hazırlanıyor…";
+    private String lastNotification;
+    private final Runnable notificationRefresh = new Runnable() {
+        @Override public void run() {
+            // This belongs to the foreground service, not the Activity.
+            // Never resurrect a notification after an explicit stop or service destruction.
+            if (cancelled || !active || running != WebService.this) return;
+            refreshNotification();
+            notificationHandler.removeCallbacks(this);
+            notificationHandler.postDelayed(this, NOTIFICATION_INTERVAL_MS);
+        }
+    };
 
     static boolean keepCpuAwake(Context c) {
         return c.getSharedPreferences("server", MODE_PRIVATE).getBoolean("keepCpuAwake", false);
@@ -108,23 +128,106 @@ public final class WebService extends Service {
         status = "PHP hazırlanıyor…";
         Diagnostics.add("Sunucuyu başlatma isteği");
         NotificationManager manager = getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel("server", getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW));
-        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-        startForeground(1, new Notification.Builder(this, "server").setContentTitle(getString(R.string.app_name))
-                .setContentText("PHP hazırlanıyor…").setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentIntent(open).setOngoing(true).build());
+        manager.createNotificationChannel(new NotificationChannel(SERVER_CHANNEL, getString(R.string.app_name),
+                NotificationManager.IMPORTANCE_LOW));
+        notificationLocalState = "PHP hazırlanıyor…";
+        startForeground(SERVER_NOTIFICATION_ID, buildNotification(notificationSummary(), notificationText()));
+        // A user who grants notification permission later should see the current state.
+        notificationHandler.post(notificationRefresh);
         updateCpuWakeLock();
         WORK.execute(() -> runServer(id));
         // NOT_STICKY: Android süreci öldürürse kullanıcının haberi olmadan yeniden başlatılmaz.
         return START_NOT_STICKY;
     }
 
+    static boolean notificationEnabled(Context context) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        NotificationChannel channel = manager.getNotificationChannel(SERVER_CHANNEL);
+        return manager.areNotificationsEnabled()
+                && (channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE);
+    }
+
+    static Intent notificationSettings(Context context) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager.getNotificationChannel(SERVER_CHANNEL) != null) {
+            return new Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.getPackageName())
+                    .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, SERVER_CHANNEL);
+        }
+        return new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.getPackageName());
+    }
+
+    private String notificationText() {
+        // Only include known server-state messages, not raw PHP output (which may be sensitive).
+        boolean localReady = ready && port > 0;
+        String local = localReady
+                ? "Yerel: http://127.0.0.1:" + port + (degraded ? " · PHP yeniden başlatılıyor" : " · Hazır")
+                : "Yerel: " + notificationLocalState;
+        String tunnel = TunnelManager.status;
+        String publicDetail = "";
+        // Display only the configured HTTPS host. Never display any credentials or URL query.
+        try {
+            java.net.URI url = new java.net.URI(TunnelManager.address(this));
+            if ("https".equalsIgnoreCase(url.getScheme()) && url.getHost() != null && url.getUserInfo() == null
+                    && url.getPort() == -1 && url.getQuery() == null && url.getFragment() == null
+                    && (url.getPath().isEmpty() || url.getPath().equals("/"))) {
+                publicDetail = "\nHTTPS (genel erişim doğrulanmadı): https://" + url.getHost();
+            }
+        } catch (java.net.URISyntaxException ignored) {}
+        return local + "\n" + tunnel
+                + (TunnelManager.active || TunnelManager.wanted ? " · Yeniden deneme: " + TunnelManager.retries : "")
+                + publicDetail;
+    }
+
+    private String notificationSummary() {
+        String local = ready && port > 0 ? "Yerel: " + port + (degraded ? " (PHP bekleniyor)" : " hazır")
+                : "Yerel sunucu hazırlanıyor";
+        String internet = TunnelManager.connectorReady
+                ? (TunnelManager.originReady && ready && !degraded ? "Cloudflare bağlı" : "Cloudflare bağlı, yerel yanıt bekleniyor")
+                : (TunnelManager.active || TunnelManager.wanted ? "Cloudflare bekleniyor" : "İnternet kapalı");
+        return local + " · " + internet;
+    }
+
+    private Notification buildNotification(String summary, String detail) {
+        PendingIntent open = PendingIntent.getActivity(this, 0,
+                new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification.Builder builder = new Notification.Builder(this, SERVER_CHANNEL)
+                .setContentTitle(getString(R.string.app_name))
+                .setContentText(summary)
+                .setStyle(new Notification.BigTextStyle().bigText(detail))
+                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setContentIntent(open)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setVisibility(Notification.VISIBILITY_PRIVATE);
+        if (Build.VERSION.SDK_INT >= 31)
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        return builder.build();
+    }
+
+    private void refreshNotification() {
+        // Android 13+ permits the foreground service itself without notification permission.
+        // Keep detecting permission changes so the notification can appear after permission is granted.
+        if (!notificationEnabled(this)) {
+            lastNotification = null;
+            return;
+        }
+        String detail = notificationText();
+        String summary = notificationSummary();
+        String snapshot = summary + "\n" + detail;
+        if (snapshot.equals(lastNotification)) return;
+        getSystemService(NotificationManager.class).notify(SERVER_NOTIFICATION_ID, buildNotification(summary, detail));
+        lastNotification = snapshot;
+    }
+
     private void notifyStatus(String text) {
-        NotificationManager manager = getSystemService(NotificationManager.class);
-        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-        manager.notify(1, new Notification.Builder(this, "server").setContentTitle(getString(R.string.app_name))
-                .setContentText(text).setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentIntent(open).setOngoing(true).build());
+        notificationLocalState = text;
+        notificationHandler.removeCallbacks(notificationRefresh);
+        notificationHandler.post(notificationRefresh);
     }
 
     /** AWS_STATE=READY veya AWS_RUST_HTTP=ready; hangisi önce gelirse. Tekrar çağrılması zararsız. */
@@ -469,6 +572,8 @@ public final class WebService extends Service {
     @Override public synchronized void onDestroy() {
         // Durdur: yeniden deneme döngüsü bunu görür ve bir daha başlatmaz.
         cancelled = true;
+        notificationHandler.removeCallbacks(notificationRefresh);
+        stopForeground(STOP_FOREGROUND_REMOVE);
         if (running == this) running = null;
         releaseCpuWakeLock();
         ExtraSites.stopAll(this);
