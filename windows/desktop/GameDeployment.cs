@@ -1,0 +1,559 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+// The game deployment root is separate from all ordinary FTP/GitHub/local sites.
+// Immutable version directories plus a replaceable landing page allow updates while
+// the existing server is running. Never replace a currently served directory.
+internal sealed partial class ServerWindow
+{
+    private static readonly string GameSyncDirectory = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Rust Web Server Advanced", "game-sync");
+    private readonly System.Windows.Forms.Timer gameSyncTimer = new System.Windows.Forms.Timer { Interval = 60000 };
+    private CancellationTokenSource currentGameSync;
+    private bool gameSyncEnabled;
+    private string gameSyncStatus = "Kapalı";
+    private ToolStripMenuItem gameSyncMenu;
+
+    private void AddGameSyncMenu(ToolStripMenuItem siteMenu)
+    {
+        gameSyncMenu = new ToolStripMenuItem("ESL GitHub otomatik eşitleme…");
+        gameSyncMenu.Click += delegate { ShowGameSync(); };
+        siteMenu.DropDownItems.Add(gameSyncMenu);
+        using (var key = Registry.CurrentUser.OpenSubKey(RegistryPath))
+            gameSyncEnabled = key != null && Equals(key.GetValue("GameSyncEnabled", 0), 1);
+        gameSyncTimer.Tick += async delegate { await SynchronizeGame(false); };
+        Shown += async delegate { gameSyncTimer.Start(); await SynchronizeGame(false); };
+        FormClosed += delegate {
+            gameSyncTimer.Stop();
+            gameSyncTimer.Dispose();
+            if (currentGameSync != null) currentGameSync.Cancel();
+        };
+    }
+
+    private void SetGameSyncStatus(string message)
+    {
+        gameSyncStatus = message;
+        if (gameSyncMenu != null && !gameSyncMenu.IsDisposed)
+            gameSyncMenu.ToolTipText = message;
+    }
+
+    private static string ReadGameSyncToken()
+    {
+        using (var key = Registry.CurrentUser.OpenSubKey(RegistryPath))
+        {
+            var encrypted = key == null ? null : key.GetValue("GameSyncToken") as byte[];
+            return encrypted == null ? "" : Encoding.UTF8.GetString(
+                ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser));
+        }
+    }
+
+    private void SaveGameSync(bool enabled, string token)
+    {
+        if (enabled && token.Length == 0) token = ReadGameSyncToken();
+        if (enabled && !Regex.IsMatch(token, @"\A[A-Za-z0-9_]{8,512}\z"))
+            throw new ArgumentException("Ai-Games deposuna okuma erişimi olan GitHub tokeni gerekli.");
+        using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))
+        {
+            if (enabled)
+                key.SetValue("GameSyncToken", ProtectedData.Protect(Encoding.UTF8.GetBytes(token),
+                    null, DataProtectionScope.CurrentUser), RegistryValueKind.Binary);
+            else key.DeleteValue("GameSyncToken", false);
+            key.SetValue("GameSyncEnabled", enabled ? 1 : 0, RegistryValueKind.DWord);
+        }
+        if (currentGameSync != null) currentGameSync.Cancel();
+        gameSyncEnabled = enabled;
+        SetGameSyncStatus(enabled ? "Eşitleme etkin" : "Kapalı");
+    }
+
+    private void ShowGameSync()
+    {
+        using (var window = new Form { Text = "ESL GitHub otomatik eşitleme", ClientSize = new Size(540, 320),
+            StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false })
+        using (var refresh = new System.Windows.Forms.Timer { Interval = 500 })
+        {
+            var enable = new CheckBox { Left = 18, Top = 62, Width = 490,
+                Text = "Her 60 saniyede yeni oyun sürümünü kontrol et", Checked = gameSyncEnabled };
+            var secret = new TextBox { Left = 18, Top = 112, Width = 500, UseSystemPasswordChar = true,
+                AccessibleName = "GitHub token" };
+            var info = MakeLabel("", 18, 170, 500, 64, 10, Ink, false);
+            var save = new Button { Left = 18, Top = 260, Width = 126, Height = 33, Text = "Kaydet" };
+            var pull = new Button { Left = 154, Top = 260, Width = 150, Height = 33, Text = "Şimdi eşitle" };
+            var select = new Button { Left = 314, Top = 260, Width = 204, Height = 33, Text = "Oyun sitesini seç" };
+            Action update = delegate {
+                if (window.IsDisposed) return;
+                info.Text = gameSyncStatus + Environment.NewLine + "Etkin sürüm: " +
+                    (GameDeployment.Active(GameSyncDirectory) ?? "henüz yok");
+                pull.Enabled = gameSyncEnabled && currentGameSync == null;
+                select.Enabled = server == null && !changing && !restartPending &&
+                    GameDeployment.Active(GameSyncDirectory) != null;
+            };
+            refresh.Tick += delegate { update(); };
+            save.Click += async delegate {
+                try
+                {
+                    SaveGameSync(enable.Checked, secret.Text.Trim());
+                    secret.Clear();
+                    update();
+                    await SynchronizeGame(false);
+                }
+                catch (ArgumentException error) { ShowError(error.Message); }
+                catch (Exception) { ShowError("GitHub eşitleme ayarları kaydedilemedi."); }
+            };
+            pull.Click += async delegate { await SynchronizeGame(true); update(); };
+            select.Click += delegate {
+                if (!RequireStopped() || GameDeployment.Active(GameSyncDirectory) == null) return;
+                if (MessageBox.Show(window, "Sunucu yalnızca yönetilen ESL oyun klasörünü sunacak. Önceki site dosyaları değişmez.",
+                    "ESL oyun sitesi", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+                site.Text = GameDeployment.SiteRoot(GameSyncDirectory);
+                SaveSettings();
+                UpdateControls();
+                window.Close();
+            };
+            window.Controls.AddRange(new Control[] {
+                MakeLabel("Kaynak: topgun1111/Ai-Games (yayın paketleri)",18,16,510,27,11,Ink,true),
+                enable, MakeLabel("Salt okunur depo tokeni (boş: kayıtlı tokeni koru)",18,87,500,22,10,Ink,true),
+                secret, MakeLabel("Token Windows kullanıcı hesabıyla şifrelenir. Kapatmak tokeni siler.",18,140,500,24,9,Muted,false),
+                info, MakeLabel("Yalnızca ayrı yönetilen oyun klasörü güncellenir.",18,235,500,20,9,Muted,false),
+                save, pull, select
+            });
+            update();
+            refresh.Start();
+            window.ShowDialog(this);
+            refresh.Stop();
+        }
+    }
+
+    private async Task SynchronizeGame(bool force)
+    {
+        if (!gameSyncEnabled || currentGameSync != null || IsDisposed || exiting) return;
+        var cancellation = new CancellationTokenSource(TimeSpan.FromMinutes(30));
+        currentGameSync = cancellation;
+        SetGameSyncStatus("GitHub kontrol ediliyor…");
+        try
+        {
+            var token = ReadGameSyncToken();
+            if (token.Length == 0) throw new InvalidOperationException("Token missing");
+            var result = await Task.Run(() => GameDeployment.Sync(GameSyncDirectory, token, force, cancellation.Token));
+            if (gameSyncEnabled && !IsDisposed && !cancellation.IsCancellationRequested)
+            {
+                SetGameSyncStatus(result.Current ? "Güncel: " + result.Release.Substring(0, 12) :
+                    "Hazır: " + result.Release.Substring(0, 12) + " · " + result.Downloaded + " dosya indirildi");
+                if (!result.Current) Record("ESL oyun sürümü etkinleştirildi: " + result.Release.Substring(0, 12));
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (gameSyncEnabled && !IsDisposed) SetGameSyncStatus("Eşitleme iptal edildi veya zaman aşımına uğradı");
+        }
+        catch (Exception error)
+        {
+            // Do not include exception strings: URLs, redirect queries and access
+            // credentials must never get into status/diagnostics.
+            if (gameSyncEnabled && !IsDisposed)
+                SetGameSyncStatus("Eşitleme başarısız, önceki sürüm korundu (" + error.GetType().Name + ")");
+        }
+        finally
+        {
+            currentGameSync = null;
+            cancellation.Dispose();
+        }
+    }
+}
+
+internal static class GameDeployment
+{
+    private const string Api = "https://api.github.com/repos/topgun1111/Ai-Games/";
+    private const string TagPrefix = "game-deploy-";
+    private const int MaxFiles = 800;
+    private const long MaxFile = 512L * 1024 * 1024;
+    private const long MaxTotal = 2L * 1024 * 1024 * 1024;
+    private const int MaxJson = 4 * 1024 * 1024;
+    private const string ManifestName = "game-manifest.json";
+    private static readonly HashSet<string> Extensions = new HashSet<string>(
+        ("html htm js mjs css json wasm png jpg jpeg gif webp avif svg ico mp3 wav ogg oga opus m4a aac mp4 webm glb gltf bin ktx ktx2 basis woff woff2 ttf otf txt").Split(' '),
+        StringComparer.OrdinalIgnoreCase);
+
+    public sealed class Release { public long id { get; set; } public string tag_name { get; set; } public bool draft { get; set; } public bool prerelease { get; set; } public string published_at { get; set; } }
+    public sealed class Asset { public long id { get; set; } public string name { get; set; } public long size { get; set; } public string digest { get; set; } }
+    public sealed class Manifest { public int schema { get; set; } public string releaseId { get; set; } public Entry[] files { get; set; } }
+    public sealed class Entry { public string path { get; set; } public long size { get; set; } public string sha256 { get; set; } public string asset { get; set; } }
+    internal sealed class Result { public string Release; public int Downloaded; public bool Current; }
+
+    private static bool IsHex(string value, int length)
+    {
+        return value != null && value.Length == length && Regex.IsMatch(value, @"\A[0-9a-f]+\z");
+    }
+    internal static string SiteRoot(string baseDir) { return Path.Combine(baseDir, "site"); }
+    private static string Versions(string baseDir) { return Path.Combine(SiteRoot(baseDir), "game", "releases"); }
+    private static string Selector(string id)
+    {
+        // Version ID is validated lowercase hexadecimal, never untrusted HTML.
+        var target = "game/releases/" + id + "/index.html";
+        return "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0; url=" +
+            target + "\"><title>ESL Games</title></head><body><a href=\"" + target + "\">ESL Games</a></body></html>";
+    }
+
+    internal static string Active(string baseDir)
+    {
+        try
+        {
+            // The atomically replaced selector is the only authoritative active marker.
+            var index = new FileInfo(Path.Combine(SiteRoot(baseDir), "index.html"));
+            if (!index.Exists || index.Length > 4096 || (index.Attributes & FileAttributes.ReparsePoint) != 0) return null;
+            var body = File.ReadAllText(index.FullName);
+            var match = Regex.Match(body, @"game/releases/([0-9a-f]{40})/index\.html");
+            var id = match.Success ? match.Groups[1].Value : "";
+            return IsHex(id, 40) && File.Exists(Path.Combine(Versions(baseDir), id, "index.html"))
+                && body == Selector(id) ? id : null;
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
+    internal static void ValidateManifest(Manifest manifest, string expected)
+    {
+        if (manifest == null || manifest.schema != 1 || !IsHex(manifest.releaseId, 40) ||
+            manifest.releaseId != expected || manifest.files == null || manifest.files.Length == 0 ||
+            manifest.files.Length > MaxFiles) throw new InvalidDataException("Invalid game manifest");
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var directorySpellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        long total = 0;
+        foreach (var f in manifest.files)
+        {
+            if (f == null || !IsHex(f.sha256, 64) || f.asset != "file-" + f.sha256 ||
+                f.size < 0 || f.size > MaxFile || !SafePath(f.path) || !paths.Add(f.path))
+                throw new InvalidDataException("Invalid game entry");
+            total += f.size;
+            if (total > MaxTotal) throw new InvalidDataException("Game bundle exceeds limit");
+        }
+        if (!manifest.files.Any(f => f.path == "index.html"))
+            throw new InvalidDataException("Missing game index");
+        foreach (var path in paths)
+        {
+            int slash = path.IndexOf('/');
+            while (slash >= 0)
+            {
+                var dir = path.Substring(0, slash);
+                if (paths.Contains(dir)) throw new InvalidDataException("Path collision");
+                string spelling;
+                if (directorySpellings.TryGetValue(dir, out spelling) && dir != spelling)
+                    throw new InvalidDataException("Directory case collision");
+                directorySpellings[dir] = dir;
+                slash = path.IndexOf('/', slash + 1);
+            }
+        }
+    }
+
+    private static bool SafePath(string path)
+    {
+        if (string.IsNullOrEmpty(path) || path.Length > 240) return false;
+        foreach (var part in path.Split('/'))
+        {
+            if (part.Length > 100 || !Regex.IsMatch(part, @"\A[A-Za-z0-9][A-Za-z0-9._-]*\z") ||
+                part.EndsWith(".", StringComparison.Ordinal) ||
+                Regex.IsMatch(part, @"\A(data|sessions|node_modules|backup|backups)\z", RegexOptions.IgnoreCase) ||
+                Regex.IsMatch(part.Split('.')[0], @"\A(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])\z", RegexOptions.IgnoreCase))
+                return false;
+        }
+        return Extensions.Contains(Path.GetExtension(path).TrimStart('.'));
+    }
+
+    private static string CheckedDirectory(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("Linked game directory rejected");
+        return directory;
+    }
+
+    private static string EntryPath(string directory, string path)
+    {
+        return Path.Combine(directory, path.Replace('/', Path.DirectorySeparatorChar));
+    }
+
+    private static bool Matches(string path, Entry entry, CancellationToken cancellation)
+    {
+        if (!File.Exists(path)) return false;
+        var info = new FileInfo(path);
+        if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length != entry.size) return false;
+        using (var stream = info.OpenRead())
+        using (var sha = SHA256.Create())
+        {
+            var buffer = new byte[65536];
+            int count;
+            while ((count = stream.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                sha.TransformBlock(buffer, 0, count, buffer, 0);
+            }
+            sha.TransformFinalBlock(new byte[0], 0, 0);
+            return BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant() == entry.sha256;
+        }
+    }
+
+    private static void VerifyTree(string root, Manifest manifest, CancellationToken cancellation)
+    {
+        // Enumerate without recursing into reparse points.
+        var directories = new Stack<string>();
+        directories.Push(root);
+        var expected = new HashSet<string>(manifest.files.Select(f => EntryPath(root, f.path)), StringComparer.OrdinalIgnoreCase);
+        while (directories.Count > 0)
+        {
+            var current = directories.Pop();
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("Linked version directory rejected");
+            foreach (var child in Directory.EnumerateFileSystemEntries(current))
+            {
+                var flags = File.GetAttributes(child);
+                if ((flags & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException("Linked version entry rejected");
+                if ((flags & FileAttributes.Directory) != 0) directories.Push(child);
+                else if (!expected.Remove(child)) throw new InvalidDataException("Unexpected version entry");
+            }
+        }
+        if (expected.Count != 0) throw new InvalidDataException("Missing version entries");
+        foreach (var file in manifest.files)
+            if (!Matches(EntryPath(root, file.path), file, cancellation))
+                throw new InvalidDataException("Corrupt version file");
+    }
+
+    private static void AtomicText(string path, string value)
+    {
+        var pending = path + "." + Guid.NewGuid().ToString("N") + ".pending";
+        try
+        {
+            using (var stream = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                var bytes = new UTF8Encoding(false).GetBytes(value);
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(true);
+            }
+            if (File.Exists(path)) File.Replace(pending, path, null);
+            else File.Move(pending, path);
+        }
+        finally { if (File.Exists(pending)) File.Delete(pending); }
+    }
+
+    private static async Task<HttpResponseMessage> Request(HttpClient client, Uri url, string token,
+        string accept, CancellationToken cancellation)
+    {
+        bool allowToken = true;
+        for (int hop = 0; hop <= 3; hop++)
+        {
+            if (!url.IsAbsoluteUri || url.Scheme != "https" || url.Port != 443 || url.UserInfo.Length != 0 ||
+                !(url.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase) ||
+                    url.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("Unexpected GitHub download host");
+            using (var request = new HttpRequestMessage(HttpMethod.Get, url))
+            {
+                request.Headers.Accept.ParseAdd(accept);
+                if (allowToken && url.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase))
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation);
+                var status = (int)response.StatusCode;
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)
+                {
+                    var location = response.Headers.Location;
+                    response.Dispose();
+                    if (location == null) throw new InvalidDataException("Missing redirect");
+                    var next = new Uri(url, location);
+                    if (!string.Equals(url.Host, next.Host, StringComparison.OrdinalIgnoreCase)) allowToken = false;
+                    url = next;
+                    continue;
+                }
+                if (!response.IsSuccessStatusCode)
+                {
+                    response.Dispose();
+                    throw new IOException("GitHub HTTP " + status);
+                }
+                return response;
+            }
+        }
+        throw new InvalidDataException("Too many GitHub redirects");
+    }
+
+    private static async Task<byte[]> ReadJson(HttpClient client, string endpoint, string token,
+        string accept, CancellationToken cancellation)
+    {
+        using (var response = await Request(client, new Uri(endpoint), token, accept, cancellation))
+        using (var input = await response.Content.ReadAsStreamAsync())
+        using (var output = new MemoryStream())
+        {
+            if (response.Content.Headers.ContentLength > MaxJson) throw new InvalidDataException("JSON limit");
+            var buffer = new byte[32768];
+            int count;
+            while ((count = await input.ReadAsync(buffer, 0, buffer.Length, cancellation)) != 0)
+            {
+                if (output.Length + count > MaxJson) throw new InvalidDataException("JSON limit");
+                output.Write(buffer, 0, count);
+            }
+            return output.ToArray();
+        }
+    }
+
+    private static void CheckAssetDigest(Asset asset, string expected)
+    {
+        if (!string.IsNullOrEmpty(asset.digest) && !asset.digest.Equals("sha256:" + expected, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("GitHub release asset digest mismatch");
+    }
+
+    private static T Parse<T>(byte[] raw)
+    {
+        return new JavaScriptSerializer { MaxJsonLength = MaxJson, RecursionLimit = 32 }
+            .Deserialize<T>(new UTF8Encoding(false, true).GetString(raw));
+    }
+
+    private static async Task Download(HttpClient client, Asset asset, string path, Entry entry,
+        string token, CancellationToken cancellation)
+    {
+        var pending = path + "." + Guid.NewGuid().ToString("N") + ".pending";
+        try
+        {
+            using (var response = await Request(client, new Uri(Api + "releases/assets/" + asset.id.ToString(CultureInfo.InvariantCulture)),
+                token, "application/octet-stream", cancellation))
+            using (var input = await response.Content.ReadAsStreamAsync())
+            using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                if (response.Content.Headers.ContentLength.HasValue && response.Content.Headers.ContentLength.Value != entry.size)
+                    throw new InvalidDataException("Asset length mismatch");
+                var buffer = new byte[65536];
+                long total = 0;
+                int count;
+                while ((count = await input.ReadAsync(buffer, 0, buffer.Length, cancellation)) != 0)
+                {
+                    total += count;
+                    if (total > entry.size) throw new InvalidDataException("Asset size limit");
+                    await output.WriteAsync(buffer, 0, count, cancellation);
+                }
+                if (total != entry.size) throw new InvalidDataException("Incomplete download");
+                output.Flush(true);
+            }
+            if (!Matches(pending, entry, cancellation)) throw new InvalidDataException("Digest mismatch");
+            if (File.Exists(path)) File.Replace(pending, path, null);
+            else File.Move(pending, path);
+        }
+        finally { if (File.Exists(pending)) File.Delete(pending); }
+    }
+
+    internal static async Task<Result> Sync(string baseDir, string token, bool force, CancellationToken cancellation)
+    {
+        using (var client = GitHubNetwork.Create(false, TimeSpan.FromSeconds(45)))
+            return await Sync(baseDir, token, force, cancellation, client);
+    }
+
+    // Injectable transport for deterministic smoke tests; production always creates GitHubNetwork without auto redirects.
+    internal static async Task<Result> Sync(string baseDir, string token, bool force, CancellationToken cancellation, HttpClient client)
+    {
+        {
+            const string json = "application/vnd.github+json";
+            Release release = null;
+            for (int page = 1; page <= 3 && release == null; page++)
+            {
+                var releases = Parse<Release[]>(await ReadJson(client, Api + "releases?per_page=5&page=" +
+                    page.ToString(CultureInfo.InvariantCulture), token, json, cancellation));
+                release = releases.Where(r => r != null && !r.draft && !r.prerelease && r.id > 0 &&
+                    !string.IsNullOrEmpty(r.published_at) && r.tag_name != null && r.tag_name.StartsWith(TagPrefix, StringComparison.Ordinal) &&
+                    IsHex(r.tag_name.Substring(TagPrefix.Length), 40))
+                    .OrderByDescending(r => r.published_at, StringComparer.Ordinal).FirstOrDefault();
+                if (releases.Length < 5) break;
+            }
+            if (release == null) throw new InvalidDataException("No published game deployment");
+            var id = release.tag_name.Substring(TagPrefix.Length);
+            if (!force && Active(baseDir) == id) return new Result { Release = id, Current = true };
+            var releaseAssets = new Dictionary<string, Asset>(StringComparer.Ordinal);
+            for (int page = 1; page <= 9; page++)
+            {
+                var assets = Parse<Asset[]>(await ReadJson(client, Api + "releases/" + release.id.ToString(CultureInfo.InvariantCulture)
+                    + "/assets?per_page=100&page=" + page.ToString(CultureInfo.InvariantCulture), token, json, cancellation));
+                foreach (var asset in assets)
+                {
+                    if (asset == null || asset.id <= 0 || asset.name == null || asset.size < 0 ||
+                        releaseAssets.ContainsKey(asset.name)) throw new InvalidDataException("Invalid release asset");
+                    releaseAssets.Add(asset.name, asset);
+                }
+                if (assets.Length < 100) break;
+                if (page == 9) throw new InvalidDataException("Too many release assets");
+            }
+            Asset manifestAsset;
+            if (!releaseAssets.TryGetValue(ManifestName, out manifestAsset) || manifestAsset.size > MaxJson)
+                throw new InvalidDataException("Missing release manifest");
+            var manifestBytes = await ReadJson(client, Api + "releases/assets/" +
+                manifestAsset.id.ToString(CultureInfo.InvariantCulture), token, "application/octet-stream", cancellation);
+            if (manifestBytes.LongLength != manifestAsset.size) throw new InvalidDataException("Manifest length mismatch");
+            using (var sha = SHA256.Create())
+            {
+                var digest = BitConverter.ToString(sha.ComputeHash(manifestBytes)).Replace("-", "").ToLowerInvariant();
+                CheckAssetDigest(manifestAsset, digest);
+            }
+            var manifest = Parse<Manifest>(manifestBytes);
+            ValidateManifest(manifest, id);
+            foreach (var file in manifest.files)
+            {
+                Asset asset;
+                if (!releaseAssets.TryGetValue(file.asset, out asset) || asset.size != file.size)
+                    throw new InvalidDataException("Missing or mismatched release file");
+                CheckAssetDigest(asset, file.sha256);
+            }
+            CheckedDirectory(baseDir);
+            var cache = CheckedDirectory(Path.Combine(baseDir, "cache"));
+            var work = CheckedDirectory(Path.Combine(baseDir, "staging"));
+            var site = CheckedDirectory(SiteRoot(baseDir));
+            CheckedDirectory(Path.Combine(site, "game"));
+            var releasesRoot = CheckedDirectory(Versions(baseDir));
+            var version = Path.Combine(releasesRoot, id);
+            var downloaded = 0;
+            if (!Directory.Exists(version))
+            {
+                var stage = CheckedDirectory(Path.Combine(work, Guid.NewGuid().ToString("N")));
+                try
+                {
+                    foreach (var file in manifest.files)
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        var blob = Path.Combine(cache, file.sha256);
+                        if (!Matches(blob, file, cancellation))
+                        {
+                            await Download(client, releaseAssets[file.asset], blob, file, token, cancellation);
+                            downloaded++;
+                        }
+                        var target = EntryPath(stage, file.path);
+                        Directory.CreateDirectory(Path.GetDirectoryName(target));
+                        File.Copy(blob, target, false);
+                    }
+                    VerifyTree(stage, manifest, cancellation);
+                    cancellation.ThrowIfCancellationRequested();
+                    Directory.Move(stage, version);
+                }
+                finally
+                {
+                    // Only our freshly created private staging directory.
+                    if (Directory.Exists(stage)) Directory.Delete(stage, true);
+                }
+            }
+            else VerifyTree(version, manifest, cancellation);
+
+            cancellation.ThrowIfCancellationRequested();
+            // No destructive changes to former versions or any arbitrary site.
+            // Publish only when every file is present and SHA-256 verified.
+            var current = Active(baseDir) == id;
+            AtomicText(Path.Combine(site, "index.html"), Selector(id));
+            return new Result { Release = id, Downloaded = downloaded, Current = current };
+        }
+    }
+}

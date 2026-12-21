@@ -21,6 +21,7 @@ internal sealed partial class ServerWindow
         siteMenu.DropDownItems.Add("Kalıcı site klasörünü seç…", null, delegate { SelectPermanentSite(); });
         siteMenu.DropDownItems.Add("Site ZIP’i aktar…", null, delegate { ImportSite(true); });
         siteMenu.DropDownItems.Add("GitHub’dan siteyi çek…", null, delegate { PullGitHubSite(); });
+        AddGameSyncMenu(siteMenu);
         siteMenu.DropDownItems.Add("ZIP yedeği al…", null, delegate { BackupSite(); });
         siteMenu.DropDownItems.Add("ZIP yedeğini geri yükle…", null, delegate { ImportSite(false); });
         siteMenu.DropDownItems.Add("FTP’den site al…", null, delegate { OpenFtpSite(); });

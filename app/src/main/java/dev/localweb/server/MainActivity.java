@@ -79,17 +79,18 @@ public final class MainActivity extends Activity {
             tunnelCopy.setEnabled(!url.isEmpty());
             tunnelOpen.setEnabled(TunnelManager.connected && !url.isEmpty());
             tunnelTest.setEnabled(WebService.ready && !TunnelManager.active && !busy);
-            importSite.setEnabled(!busy && !WebService.active);
-            pullSite.setEnabled(!busy && !WebService.active);
+            boolean managedGame = GameSync.selected(MainActivity.this);
+            importSite.setEnabled(!busy && !WebService.active && !managedGame);
+            pullSite.setEnabled(!busy && !WebService.active && !managedGame);
             refreshUpdatePanel();
             if (resumed && !busy) showPendingUpdate();
             check.setEnabled(!busy);
-            backups.setEnabled(!busy && !WebService.active);
+            backups.setEnabled(!busy && !WebService.active && !managedGame);
             exportSettings.setEnabled(settingsIdle());
             importSettings.setEnabled(settingsIdle());
             boolean ftpActive = FtpScreen.operationActive();
             updateText(ftpSite, ftpActive ? "FTP işlemini duraklat" : "FTP’den site al");
-            ftpSite.setEnabled(ftpActive || (!busy && !WebService.active));
+            ftpSite.setEnabled(ftpActive || (!busy && !WebService.active && !managedGame));
             ftpLog.setEnabled(FtpScreen.hasRecentLog());
             openSite.setEnabled(WebService.ready);
             PerformanceProfile selected = WebService.selectedProfile(MainActivity.this);
@@ -149,6 +150,7 @@ public final class MainActivity extends Activity {
             startActivityForResult(picker, IMPORT);
         });
         pullSite = add(pages[2], "GitHub’dan siteyi çek", view -> showGitHubPull());
+        add(pages[2], "ESL GitHub eşitleme", view -> GameSync.show(this, !busy));
         start = add(pages[0], "Başlat", view -> {
             if (busy) return;
             if (WebService.active) stopService(new Intent(this, WebService.class)); else startServer();
@@ -293,6 +295,9 @@ public final class MainActivity extends Activity {
     private void startServer() {
         try { RuntimeFiles.requireExternal(this); } catch (java.io.IOException e) { WebService.status = e.getMessage(); return; }
         if (!RuntimeFiles.site(this).isDirectory()) { WebService.status = "Önce site klasörünü seçin veya ZIP dosyasını aktarın."; return; }
+        if (GameSync.selected(this) && !new File(RuntimeFiles.site(this), "index.html").isFile()) {
+            WebService.status = "Önce ESL oyun sitesini eşitleyin."; return;
+        }
         startForegroundService(new Intent(this, WebService.class));
         requestServerNotificationPermissionOnce();
     }
@@ -554,7 +559,7 @@ public final class MainActivity extends Activity {
 
     private void applyGitHub(String repository, String ref, String token,
             String previous, String directory, String review, boolean sync) {
-        if (busy || WebService.active || !directory.equals(RuntimeFiles.siteRelative(this))) {
+        if (busy || WebService.active || GameSync.selected(this) || !directory.equals(RuntimeFiles.siteRelative(this))) {
             Toast.makeText(this, "Önce sunucuyu durdurup site klasörünü tekrar kontrol edin.", Toast.LENGTH_LONG).show();
             return;
         }
@@ -930,6 +935,7 @@ public final class MainActivity extends Activity {
             });
             return;
         }
+        if ((request == IMPORT || request == RESTORE) && GameSync.selected(this)) return;
         if (request == IMPORT && result == RESULT_OK && data != null && !WebService.active) {
             Uri uri = data.getData();
             runTask("Site aktarılıyor…", () -> {
@@ -1145,6 +1151,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        GameSync.activity(this, true);
         notificationPermission.setVisibility(WebService.notificationEnabled(this) ? View.GONE : View.VISIBLE);
         resumed = true;
         if (monitor != null) monitor.onActivityResumed();
@@ -1153,6 +1160,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        GameSync.activity(this, false);
         resumed = false;
         if (monitor != null) monitor.onActivityPaused();
         handler.removeCallbacks(refresh);
@@ -1166,4 +1174,3 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
 }
-

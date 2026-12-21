@@ -141,6 +141,7 @@ public final class WebService extends Service {
         // A user who grants notification permission later should see the current state.
         notificationHandler.post(notificationRefresh);
         updateCpuWakeLock();
+        GameSync.foreground(this, true);
         WORK.execute(() -> runServer(id));
         // NOT_STICKY: Android süreci öldürürse kullanıcının haberi olmadan yeniden başlatılmaz.
         return START_NOT_STICKY;
@@ -639,6 +640,7 @@ public final class WebService extends Service {
     @Override public synchronized void onDestroy() {
         // Durdur: yeniden deneme döngüsü bunu görür ve bir daha başlatmaz.
         cancelled = true;
+        GameSync.foreground(this, false);
         notificationHandler.removeCallbacks(notificationRefresh);
         stopForeground(STOP_FOREGROUND_REMOVE);
         if (running == this) running = null;

@@ -15,6 +15,7 @@ internal static class SiteArchiveSmoke
             TestPortableSettings(root);
             VerifyFtpDialog(root);
             TestPartialRuntime(root);
+            TestGameDeployment(root);
             var incoming = Path.Combine(root, "incoming.zip");
             var malicious = Path.Combine(root, "invalid.zip");
             var backup = Path.Combine(root, "backup.zip");
@@ -71,6 +72,127 @@ internal static class SiteArchiveSmoke
             Console.WriteLine("ZIP import, record preservation, backup, restore and invalid ZIP protection passed.");
         }
         finally { Directory.Delete(root, true); }
+    }
+
+
+    private sealed class MockGameTransport : System.Net.Http.HttpMessageHandler
+    {
+        internal string Id = new string('a', 40);
+        internal string Index = "<html>v1</html>";
+        internal bool Corrupt;
+        internal int Downloads;
+        internal bool CrossHostWithoutToken;
+        private const string Js = "console.log(1);";
+        private static byte[] Bytes(string value) { return System.Text.Encoding.UTF8.GetBytes(value); }
+        private static GameDeployment.Entry Entry(string path, string value)
+        {
+            using (var sha = SHA256.Create())
+            {
+                var payload = Bytes(value);
+                var hash = BitConverter.ToString(sha.ComputeHash(payload)).Replace("-", "").ToLowerInvariant();
+                return new GameDeployment.Entry { path = path, size = payload.Length, sha256 = hash, asset = "file-" + hash };
+            }
+        }
+        private static System.Net.Http.HttpResponseMessage Response(byte[] body)
+        {
+            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                { Content = new System.Net.Http.ByteArrayContent(body) };
+        }
+        protected override System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request, System.Threading.CancellationToken cancellation)
+        {
+            var uri = request.RequestUri;
+            var path = uri.AbsolutePath;
+            var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
+            var files = new[] { Entry("index.html", Index), Entry("assets/shared.js", Js) };
+            var manifest = Bytes(serializer.Serialize(new GameDeployment.Manifest { schema = 1, releaseId = Id, files = files }));
+            if (uri.Host == "release-assets.githubusercontent.com")
+            {
+                Assert(request.Headers.Authorization == null, "Private token forwarded on cross-host redirect.");
+                CrossHostWithoutToken = true;
+                return System.Threading.Tasks.Task.FromResult(Response(Bytes(Js)));
+            }
+            Assert(uri.Host == "api.github.com" && request.Headers.Authorization != null &&
+                request.Headers.Authorization.Parameter == "fake_test_token", "Missing expected synthetic credential.");
+            if (path.EndsWith("/releases"))
+            {
+                return System.Threading.Tasks.Task.FromResult(Response(Bytes(serializer.Serialize(new[] {
+                    new GameDeployment.Release { id = 10, tag_name = "game-deploy-" + Id, published_at = "2026-12-21T12:00:00Z" }
+                }))));
+            }
+            if (path.EndsWith("/10/assets"))
+            {
+                return System.Threading.Tasks.Task.FromResult(Response(Bytes(serializer.Serialize(new[] {
+                    new GameDeployment.Asset { id = 101, name = "game-manifest.json", size = manifest.Length, digest = GameDigest(manifest) },
+                    new GameDeployment.Asset { id = 102, name = files[0].asset, size = files[0].size, digest = "sha256:" + files[0].sha256 },
+                    new GameDeployment.Asset { id = 103, name = files[1].asset, size = files[1].size, digest = "sha256:" + files[1].sha256 }
+                }))));
+            }
+            if (path.EndsWith("/101")) return System.Threading.Tasks.Task.FromResult(Response(manifest));
+            if (path.EndsWith("/102"))
+            {
+                Downloads++;
+                return System.Threading.Tasks.Task.FromResult(Response(Bytes(Corrupt ? new string('x', Index.Length) : Index)));
+            }
+            if (path.EndsWith("/103"))
+            {
+                Downloads++;
+                var redirected = new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.Found);
+                redirected.Headers.Location = new Uri("https://release-assets.githubusercontent.com/test");
+                return System.Threading.Tasks.Task.FromResult(redirected);
+            }
+            throw new InvalidOperationException("Unexpected fixture request");
+        }
+    }
+
+    private static string GameDigest(byte[] payload)
+    {
+        using (var sha = SHA256.Create())
+            return "sha256:" + BitConverter.ToString(sha.ComputeHash(payload)).Replace("-", "").ToLowerInvariant();
+    }
+
+    private static void TestGameDeployment(string root)
+    {
+        var game = Path.Combine(root, "managed-game");
+        var token = System.Threading.CancellationToken.None;
+        using (var handler = new MockGameTransport())
+        using (var client = new System.Net.Http.HttpClient(handler))
+        {
+            var a = handler.Id;
+            var first = GameDeployment.Sync(game, "fake_test_token", false, token, client).GetAwaiter().GetResult();
+            Assert(first.Downloaded == 2 && handler.CrossHostWithoutToken && GameDeployment.Active(game) == a,
+                "Initial game deployment not activated or token redirect protection failed.");
+            var downloads = handler.Downloads;
+            var noChange = GameDeployment.Sync(game, "fake_test_token", false, token, client).GetAwaiter().GetResult();
+            Assert(noChange.Current && handler.Downloads == downloads, "Current game release downloaded files again.");
+            var b = handler.Id = new string('b', 40);
+            handler.Index = "<html>v2</html>";
+            var second = GameDeployment.Sync(game, "fake_test_token", false, token, client).GetAwaiter().GetResult();
+            Assert(second.Downloaded == 1 && GameDeployment.Active(game) == b &&
+                File.ReadAllText(Path.Combine(GameDeployment.SiteRoot(game), "game", "releases", a, "index.html")) == "<html>v1</html>",
+                "Game sync did not reuse unchanged assets or preserve the old release.");
+            handler.Id = new string('c', 40);
+            handler.Index = "<html>v3</html>";
+            handler.Corrupt = true;
+            bool rejected = false;
+            try { GameDeployment.Sync(game, "fake_test_token", false, token, client).GetAwaiter().GetResult(); }
+            catch (InvalidDataException) { rejected = true; }
+            Assert(rejected && GameDeployment.Active(game) == b, "Corrupt game download changed the live selector.");
+        }
+        var hash = new string('a', 64);
+        var invalid = new GameDeployment.Manifest { schema = 1, releaseId = new string('a', 40),
+            files = new[] { new GameDeployment.Entry { path = "../escaped.html", size = 0, sha256 = hash, asset = "file-" + hash } } };
+        bool invalidRejected = false;
+        try { GameDeployment.ValidateManifest(invalid, invalid.releaseId); }
+        catch (InvalidDataException) { invalidRejected = true; }
+        Assert(invalidRejected, "Game deployment accepted traversal.");
+        invalid.files = new[] { new GameDeployment.Entry { path = "index.html", size = 0, sha256 = hash, asset = "file-" + hash },
+            new GameDeployment.Entry { path = "data/students.json", size = 0, sha256 = hash, asset = "file-" + hash } };
+        invalidRejected = false;
+        try { GameDeployment.ValidateManifest(invalid, invalid.releaseId); }
+        catch (InvalidDataException) { invalidRejected = true; }
+        Assert(invalidRejected, "Game deployment accepted protected data path.");
+        Console.WriteLine("Game sync fixture: first deploy, unchanged cache, changed file, cross-host credential protection, corruption and traversal passed.");
     }
 
     private static void TestPortableSettings(string root)
