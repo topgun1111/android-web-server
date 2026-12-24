@@ -407,6 +407,7 @@ internal static class GameDeployment
                 if (!response.IsSuccessStatusCode)
                 {
                     response.Dispose();
+                    if (status == 404) throw new FileNotFoundException("GitHub HTTP 404");
                     throw new IOException("GitHub HTTP " + status);
                 }
                 return response;
@@ -432,6 +433,13 @@ internal static class GameDeployment
             }
             return output.ToArray();
         }
+    }
+
+    private static bool IsDeployment(Release r)
+    {
+        return r != null && !r.draft && !r.prerelease && r.id > 0 && !string.IsNullOrEmpty(r.published_at) &&
+            r.tag_name != null && r.tag_name.StartsWith(TagPrefix, StringComparison.Ordinal) &&
+            IsHex(r.tag_name.Substring(TagPrefix.Length), 40);
     }
 
     private static void CheckAssetDigest(Asset asset, string expected)
@@ -594,16 +602,26 @@ internal static class GameDeployment
     {
         {
             const string json = "application/vnd.github+json";
+            // Ai-Games her yayını "latest" işaretler. Yayın listesi yalnız yedektir: GitHub aynı gün oluşan yayınları
+            // saatine göre sıralamaz, bu yüzden en yenisi ilk sayfada olmayabilir.
             Release release = null;
-            for (int page = 1; page <= 3 && release == null; page++)
+            try
             {
-                var releases = Parse<Release[]>(await ReadJson(client, Api + "releases?per_page=5&page=" +
-                    page.ToString(CultureInfo.InvariantCulture), token, json, cancellation));
-                release = releases.Where(r => r != null && !r.draft && !r.prerelease && r.id > 0 &&
-                    !string.IsNullOrEmpty(r.published_at) && r.tag_name != null && r.tag_name.StartsWith(TagPrefix, StringComparison.Ordinal) &&
-                    IsHex(r.tag_name.Substring(TagPrefix.Length), 40))
-                    .OrderByDescending(r => r.published_at, StringComparer.Ordinal).FirstOrDefault();
-                if (releases.Length < 5) break;
+                release = Parse<Release>(await ReadJson(client, Api + "releases/latest", token, json, cancellation));
+                if (!IsDeployment(release)) release = null;
+            }
+            catch (FileNotFoundException) { }
+            if (release == null)
+            {
+                var found = new List<Release>();
+                for (int page = 1; page <= 3; page++)
+                {
+                    var releases = Parse<Release[]>(await ReadJson(client, Api + "releases?per_page=5&page=" +
+                        page.ToString(CultureInfo.InvariantCulture), token, json, cancellation));
+                    found.AddRange(releases.Where(IsDeployment));
+                    if (releases.Length < 5) break;
+                }
+                release = found.OrderByDescending(r => r.published_at, StringComparer.Ordinal).FirstOrDefault();
             }
             if (release == null) throw new InvalidDataException("No published game deployment");
             var id = release.tag_name.Substring(TagPrefix.Length);

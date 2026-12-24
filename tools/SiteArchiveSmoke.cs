@@ -136,6 +136,9 @@ internal static class SiteArchiveSmoke
             }
             else Assert(uri.Host == "api.github.com" && request.Headers.Authorization != null &&
                 request.Headers.Authorization.Parameter == "fake_test_token", "Missing expected synthetic credential.");
+            // İşaretli yayın yoksa listeye bakılır.
+            if (path.EndsWith("/releases/latest"))
+                return System.Threading.Tasks.Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
             if (path.EndsWith("/releases"))
             {
                 return System.Threading.Tasks.Task.FromResult(Response(Bytes(serializer.Serialize(new[] {
@@ -203,8 +206,11 @@ internal static class SiteArchiveSmoke
             foreach (var file in files) file.asset = Asset;
             var manifest = utf8.GetBytes(serializer.Serialize(new GameDeployment.Manifest { schema = 2, releaseId = Id, files = files.ToArray() }));
             var path = request.RequestUri.AbsolutePath;
+            var published = new GameDeployment.Release { id = 10, tag_name = "game-deploy-" + Id, published_at = "2026-12-25T12:00:00Z" };
+            if (path.EndsWith("/releases/latest")) return Reply(utf8.GetBytes(serializer.Serialize(published)));
+            // Listede daha yeni görünen başka bir yayın olsa da işaretli yayın kurulmalı.
             if (path.EndsWith("/releases"))
-                return Reply(utf8.GetBytes(serializer.Serialize(new[] { new GameDeployment.Release { id = 10, tag_name = "game-deploy-" + Id, published_at = "2026-12-25T12:00:00Z" } })));
+                return Reply(utf8.GetBytes(serializer.Serialize(new[] { published, new GameDeployment.Release { id = 11, tag_name = "game-deploy-" + new string('9', 40), published_at = "2026-12-26T12:00:00Z" } })));
             if (path.EndsWith("/10/assets"))
                 return Reply(utf8.GetBytes(serializer.Serialize(new[] {
                     new GameDeployment.Asset { id = 101, name = "game-manifest.json", size = manifest.Length, digest = GameDigest(manifest) },

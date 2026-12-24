@@ -252,6 +252,9 @@ final class GameSync {
     private static class SyncError extends IOException {
         SyncError(String message) { super(message); }
     }
+    private static final class NotFound extends SyncError {
+        NotFound() { super("GitHub HTTP 404. Önceki sürüm korundu."); }
+    }
     private static final String NAME = "ESL-Oyunlar", OLD_NAME = "ESL-GitHub-[0-9a-f-]{36}";
     private static String freeName(File parent) throws SyncError {
         for (int i = 1; i < 10; i++) {
@@ -359,6 +362,7 @@ final class GameSync {
                     url = new URL(url,location);
                 } else if (token.isEmpty() && (code == 403 || code == 429))
                     throw new SyncError("GitHub istek sınırı doldu. Bir saat içinde tekrar denenir; önceki sürüm korundu.");
+                else if (code == 404) throw new NotFound();
                 else throw new SyncError("GitHub HTTP " + code + ". Önceki sürüm korundu.");
             } catch (Exception e) { conn.disconnect(); throw e; }
             conn.disconnect();
@@ -431,7 +435,21 @@ final class GameSync {
         int dot = path.lastIndexOf('.');
         return dot > path.lastIndexOf('/') && EXTENSIONS.contains(path.substring(dot+1).toLowerCase(Locale.ROOT));
     }
+    private static boolean deployment(JSONObject r) {
+        return !r.optBoolean("draft",true) && !r.optBoolean("prerelease",true)
+                && r.optString("tag_name").matches("game-deploy-[0-9a-f]{40}")
+                && r.optString("published_at","").matches("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z");
+    }
+    /**
+     * Ai-Games her yayını "latest" işaretler. Yayın listesi yalnız yedektir: GitHub aynı gün oluşan yayınları
+     * saatine göre sıralamaz, bu yüzden en yenisi ilk sayfada olmayabilir.
+     */
     private static JSONObject latest(Context c,String token,boolean auto,long epoch) throws Exception {
+        check(c,auto,epoch);
+        try {
+            JSONObject marked = new JSONObject(new String(fetchBytes(API+"/releases/latest",token,false,16*1024*1024),StandardCharsets.UTF_8));
+            if (deployment(marked)) return marked;
+        } catch (NotFound e) { /* İşaretli yayın yok; listeye bakılır. */ }
         JSONObject best = null;
         String newest = "";
         for (int page=1;page<=3;page++) {
@@ -440,13 +458,9 @@ final class GameSync {
             for (int i=0;i<arr.length();i++) {
                 JSONObject r = arr.getJSONObject(i);
                 String time = r.optString("published_at","");
-                if (!r.optBoolean("draft",true) && !r.optBoolean("prerelease",true)
-                        && r.optString("tag_name").matches("game-deploy-[0-9a-f]{40}")
-                        && time.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z") && time.compareTo(newest)>0) {
-                    best = r; newest = time;
-                }
+                if (deployment(r) && time.compareTo(newest)>0) { best = r; newest = time; }
             }
-            if (arr.length()<5 || best!=null) break;
+            if (arr.length()<5) break;
         }
         if (best==null) throw new SyncError("Yayımlanmış oyun paketi bulunamadı.");
         return best;
