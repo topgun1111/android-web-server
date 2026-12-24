@@ -502,6 +502,10 @@ final class FtpScreen {
                 }
             } catch (IOException error) { note("Duraklatma isteği gönderilemedi."); }
         });
+        TransferService.Hold hold = TransferService.begin(activity, "FTP işlemi sürüyor", () -> WebService.status, "Duraklat", () -> {
+            try { pauseOperation(marker); }
+            catch (IOException error) { log.append("Duraklatma isteği gönderilemedi."); }
+        });
         WORK.execute(() -> {
             JSONObject result = null;
             String failure = null;
@@ -531,6 +535,7 @@ final class FtpScreen {
                 if (result != null && result.has("totals")) log.append(result.optString("totals"), false);
                 WebService.status = finalStatus;
                 activity.endFtpOperation();
+                hold.close();
             }
             JSONObject reply = result;
             String message = failure;

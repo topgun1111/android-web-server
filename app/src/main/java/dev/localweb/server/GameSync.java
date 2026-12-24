@@ -52,6 +52,8 @@ final class GameSync {
     private static volatile int activities;
     private static ScheduledFuture<?> periodic;
     private static volatile String status = "Henüz eşitlenmedi.";
+    // Yalnız RUNNING sahibi değiştirir: süren indirme, uygulama arka plandayken de tamamlanır.
+    private static volatile TransferService.Hold hold;
 
     private GameSync() {}
     private static SharedPreferences prefs(Context c) {
@@ -77,7 +79,7 @@ final class GameSync {
                     if (prefs(c).getBoolean("auto", false)) run(c, true);
                 }, 0, 60, TimeUnit.SECONDS);
         } else if (periodic != null) {
-            generation++;
+            // Yalnız yeni kontroller durur; başlamış eşitleme arka planda tamamlanır.
             periodic.cancel(false);
             periodic = null;
         }
@@ -88,10 +90,20 @@ final class GameSync {
         schedule(c.getApplicationContext());
     }
     static boolean busy() { return RUNNING.get(); }
+    private static TransferService.Hold hold(Context c) {
+        return TransferService.begin(c, "ESL oyunları eşitleniyor", () -> status, "Durdur", GameSync::cancel);
+    }
+    /** Süren eşitlemeyi durdurur; doğrulanmış dosyalar sonraki deneme için saklanır. */
+    private static synchronized void cancel() {
+        if (!busy()) return;
+        generation++;
+        status = "Eşitleme durduruluyor…";
+    }
     private static void request(Context context) {
         Context c = context.getApplicationContext();
         if (!active() || !RUNNING.compareAndSet(false, true)) return;
         long epoch = generation;
+        hold = hold(c);
         WORK.execute(() -> perform(c, false, epoch));
     }
     private static void run(Context c, boolean auto) {
@@ -101,8 +113,8 @@ final class GameSync {
         perform(c, auto, generation);
     }
     private static void check(Context c, boolean auto, long epoch) throws SyncError {
-        if (epoch != generation || !active() || (auto && !prefs(c).getBoolean("auto", false)))
-            throw new SyncError("Eşitleme duraklatıldı.");
+        if (epoch != generation || (auto && !prefs(c).getBoolean("auto", false)))
+            throw new SyncError("Eşitleme durduruldu. İnen dosyalar korundu.");
     }
     private static void perform(Context c, boolean auto, long epoch) {
         try {
@@ -115,7 +127,12 @@ final class GameSync {
         } catch (Exception e) {
             // No exception detail: download redirects may include signed URLs.
             status = "Eşitleme tamamlanamadı (" + e.getClass().getSimpleName() + "). Önceki sürüm korundu.";
-        } finally { RUNNING.set(false); }
+        } finally {
+            TransferService.Hold current = hold;
+            hold = null;
+            if (current != null) current.close();
+            RUNNING.set(false);
+        }
     }
 
     static void show(MainActivity owner, boolean maySelect) {
@@ -443,6 +460,8 @@ final class GameSync {
             status = "Güncel · " + id.substring(0,12);
             return;
         }
+        // Otomatik kontrol bildirim göstermez; yeni sürüm inecekse arka plan koruması burada başlar.
+        if (hold == null) hold = hold(c);
         long releaseId = whole(release, "id");
         if (releaseId <= 0) throw new SyncError("Geçersiz sürüm numarası.");
         Map<String,Asset> assets = new HashMap<>();
@@ -539,7 +558,7 @@ final class GameSync {
         }
         File pending=new File(home,"index.pending");
         try(FileOutputStream out=new FileOutputStream(pending)){out.write(selector.getBytes(StandardCharsets.UTF_8));out.getFD().sync();}
-        // Do not switch the landing page if disabled, cancelled or the process lost its active owners.
+        // Do not switch the landing page if disabled or cancelled.
         synchronized(GameSync.class){
             check(c,auto,epoch);
             try(FileOutputStream out=new FileOutputStream(verified)){out.write(hash(bytes).getBytes(StandardCharsets.US_ASCII));out.getFD().sync();}

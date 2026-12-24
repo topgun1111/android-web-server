@@ -531,7 +531,7 @@ public final class MainActivity extends Activity {
                 applyGitHub(repository, ref, token, previous, directory, null, false);
                 return;
             }
-            runTask("GitHub dosyaları taranıyor…", () -> {
+            runTransfer("GitHub dosyaları taranıyor…", () -> {
                 org.json.JSONObject input = githubInput(repository, ref, token, previous, directory, true)
                         .put("scan", true).put("sync", sync);
                 org.json.JSONObject result = new FtpScreen(this).execute(input, value -> WebService.status = value);
@@ -563,7 +563,7 @@ public final class MainActivity extends Activity {
             Toast.makeText(this, "Önce sunucuyu durdurup site klasörünü tekrar kontrol edin.", Toast.LENGTH_LONG).show();
             return;
         }
-        runTask("Site GitHub’dan çekiliyor…", () -> {
+        runTransfer("Site GitHub’dan çekiliyor…", () -> {
             org.json.JSONObject input = githubInput(repository, ref, token, previous, directory, review != null);
             if (review != null) input.put("review", review).put("sync", sync);
             org.json.JSONObject reply = new FtpScreen(this).execute(input, value -> WebService.status = value);
@@ -1146,6 +1146,16 @@ public final class MainActivity extends Activity {
                 Diagnostics.add("İşlem hatası: " + error.getClass().getSimpleName());
             }
             finally { busy = false; }
+        });
+    }
+
+    /** Ağ aktarımı: uygulama arka plana alınsa da ön plan hizmetiyle sürer. */
+    private void runTransfer(String message, Task task) {
+        if (busy) return;
+        TransferService.Hold hold = TransferService.begin(this, message, () -> WebService.status, null, null);
+        runTask(message, () -> {
+            try { task.run(); }
+            finally { hold.close(); }
         });
     }
 

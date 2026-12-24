@@ -631,3 +631,53 @@ stop_site()
 profile_select("Dengeli · Rust 2 · PHP 4")
 page_top()
 print("Android profile selector, restart-only behavior and effective FPM settings passed")
+
+
+# GitHub eşitlemesi, sunucu kapalıyken uygulama arka plana alınsa da tamamlanmalı.
+# Herkese açık oyun deposunun gerçek sürümü kullanılır; ağ/istek sınırı hatası test hatası sayılmaz.
+def game_sync_prefs():
+    result = subprocess.run(["adb", "shell", "run-as", PACKAGE, "cat", "shared_prefs/esl-github-sync.xml"],
+                            capture_output=True, text=True, timeout=60)
+    return result.stdout
+
+
+def transfer_foreground():
+    dump = adb("shell", "dumpsys", "activity", "services", PACKAGE)
+    record = dump.split("TransferService", 1)
+    return len(record) == 2 and "isForeground=true" in record[1]
+
+
+tap("Site")
+scroll_to("ESL GitHub eşitleme")
+tap("ESL GitHub eşitleme")
+assert 'name="release"' not in game_sync_prefs(), "Game sync ran before the test"
+tap("Kaydet ve eşitle")
+adb("shell", "input", "keyevent", "KEYCODE_HOME")
+in_background = 'name="release"' not in game_sync_prefs()
+seen_foreground = False
+started = time.monotonic()
+while time.monotonic() < started + 300:
+    seen_foreground = transfer_foreground() or seen_foreground
+    if 'name="release"' in game_sync_prefs():
+        break
+    if not transfer_foreground() and time.monotonic() > started + 15:
+        break
+    time.sleep(1)
+synced = 'name="release"' in game_sync_prefs()
+elapsed = time.monotonic() - started
+if not synced:
+    open_app(PACKAGE)
+    state = next((t for t in ui_texts() if "Sürüm:" in t), "")
+    print("Game sync state after background run:", state)
+    if any(word in state for word in ("istek sınırı", "GitHub HTTP", "UnknownHost", "SocketTimeout", "ConnectException")):
+        print("NOTE: GitHub was not reachable from this emulator; background sync check skipped")
+    else:
+        raise AssertionError("GitHub sync did not finish while the app was in the background")
+else:
+    assert in_background, "Sync finished before the app was backgrounded; test proves nothing"
+    assert seen_foreground, "Transfer service was not in the foreground during the sync"
+    deadline = time.monotonic() + 15
+    while transfer_foreground():
+        assert time.monotonic() < deadline, "Transfer service stayed on after the sync finished"
+        time.sleep(.5)
+    print(f"GitHub sync completed in the background with the server stopped ({elapsed:.0f}s)")
