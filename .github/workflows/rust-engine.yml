@@ -238,6 +238,8 @@ jobs:
           java -cp "$RUNNER_TEMP/channel-test" dev.localweb.server.AdvancedReleaseChannelTest
           javac -d "$RUNNER_TEMP/channel-test" app/src/main/java/dev/localweb/server/GamePack.java app/src/test/java/dev/localweb/server/GamePackTest.java
           java -cp "$RUNNER_TEMP/channel-test" dev.localweb.server.GamePackTest
+          javac -d "$RUNNER_TEMP/channel-test" app/src/main/java/dev/localweb/server/GameCleanup.java app/src/test/java/dev/localweb/server/GameCleanupTest.java
+          java -cp "$RUNNER_TEMP/channel-test" dev.localweb.server.GameCleanupTest
       - run: bash tools/runtime.sh
       - name: Build the Legacy coexistence fixture
         run: |

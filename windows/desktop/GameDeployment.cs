@@ -528,6 +528,61 @@ internal static class GameDeployment
         return count;
     }
 
+    // Eski oyun sürümlerini siler: etkin sürüm ve en yeni iki sürüm daha kalır (o sırada oynayanların dosyası kaybolmasın).
+    // Yalnız eşitlemenin kendi klasörlerine bakar; kelime bankasının kayıtları site\data içindedir, buraya girmez.
+    // Kullanımdaki bir dosya silinemezse eşitleme yine geçerlidir; sonraki kontrolde yeniden denenir.
+    private const int KeepVersions = 3;
+
+    internal static void Clean(string baseDir, string active, Manifest current)
+    {
+        try
+        {
+            var versions = Versions(baseDir);
+            var work = Path.Combine(baseDir, "staging");
+            var cache = Path.Combine(baseDir, "cache");
+            if (!IsHex(active, 40) || !PlainDirectory(Path.Combine(versions, active)) || !PlainDirectory(work)) return;
+            // Önceki temizlikten ya da yarıda kapanan kurulumdan kalanlar.
+            foreach (var left in new DirectoryInfo(work).GetDirectories())
+                if (left.Name.StartsWith("trash-", StringComparison.Ordinal) ||
+                    (IsHex(left.Name, 32) && left.CreationTimeUtc < DateTime.UtcNow.AddDays(-1)))
+                    DeleteTree(left);
+            var old = new DirectoryInfo(versions).GetDirectories()
+                .Where(d => IsHex(d.Name, 40) && d.Name != active && PlainDirectory(d.FullName))
+                .OrderByDescending(d => d.CreationTimeUtc).ThenBy(d => d.Name, StringComparer.Ordinal).Skip(KeepVersions - 1).ToArray();
+            foreach (var version in old)
+            {
+                // Yayınlanan sürümde "data" klasörü olamaz; varsa sunucu sonradan kayıt yazmıştır, silinmez.
+                if (Directory.Exists(Path.Combine(version.FullName, "data"))) continue;
+                // Önce siteden çıkarılır: yarım silinmiş bir sürüm hiçbir zaman sunulmaz.
+                var trash = Path.Combine(work, "trash-" + Guid.NewGuid().ToString("N"));
+                Directory.Move(version.FullName, trash);
+                DeleteTree(new DirectoryInfo(trash));
+            }
+            if (current == null || !PlainDirectory(cache)) return;
+            var used = new HashSet<string>(current.files.Select(f => f.sha256), StringComparer.Ordinal);
+            foreach (var blob in new DirectoryInfo(cache).GetFiles())
+                if (Regex.IsMatch(blob.Name, @"\A[0-9a-f]{64}(\.[0-9a-f]{32}\.pending)?\z") && !used.Contains(blob.Name)) blob.Delete();
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static bool PlainDirectory(string path)
+    {
+        return Directory.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0;
+    }
+
+    // Bağlantının kendisi silinir, gösterdiği yer değil.
+    private static void DeleteTree(DirectoryInfo directory)
+    {
+        if ((directory.Attributes & FileAttributes.ReparsePoint) == 0)
+        {
+            foreach (var child in directory.GetDirectories()) DeleteTree(child);
+            foreach (var file in directory.GetFiles()) file.Delete();
+        }
+        directory.Delete(false);
+    }
+
     internal static async Task<Result> Sync(string baseDir, string token, bool force, CancellationToken cancellation)
     {
         using (var client = GitHubNetwork.Create(false, TimeSpan.FromSeconds(45)))
@@ -552,7 +607,11 @@ internal static class GameDeployment
             }
             if (release == null) throw new InvalidDataException("No published game deployment");
             var id = release.tag_name.Substring(TagPrefix.Length);
-            if (!force && Active(baseDir) == id) return new Result { Release = id, Current = true };
+            if (!force && Active(baseDir) == id)
+            {
+                Clean(baseDir, id, null);
+                return new Result { Release = id, Current = true };
+            }
             var releaseAssets = new Dictionary<string, Asset>(StringComparer.Ordinal);
             for (int page = 1; page <= 9; page++)
             {
@@ -638,10 +697,11 @@ internal static class GameDeployment
             else VerifyTree(version, manifest, cancellation);
 
             cancellation.ThrowIfCancellationRequested();
-            // No destructive changes to former versions or any arbitrary site.
+            // Older versions are only removed by Clean, after this release is active; other sites are never touched.
             // Publish only when every file is present and SHA-256 verified.
             var current = Active(baseDir) == id;
             AtomicText(Path.Combine(site, "index.html"), Selector(id));
+            Clean(baseDir, id, manifest);
             return new Result { Release = id, Downloaded = downloaded, Current = current };
         }
     }

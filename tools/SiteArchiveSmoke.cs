@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.IO.Compression;
 using System.Collections.Generic;
 using System.Security.Cryptography;
@@ -260,7 +261,48 @@ internal static class SiteArchiveSmoke
                 }
             }
         }
+        TestGameCleanup(root);
         Console.WriteLine("Game packs: one-request install, changed file only, range fallback and faulty packs passed.");
+    }
+
+    // Yeni sürümler geldikçe yalnız etkin sürüm ve en yeni iki sürüm kalmalı; kayıtlar ve başka klasörler durmalı.
+    private static void TestGameCleanup(string root)
+    {
+        var none = System.Threading.CancellationToken.None;
+        var game = Path.Combine(root, "managed-cleanup");
+        var folder = Path.Combine(GameDeployment.SiteRoot(game), "game", "releases");
+        var record = Path.Combine(GameDeployment.SiteRoot(game), "data", "word-bank", "changes.json");
+        using (var handler = new MockPackTransport())
+        using (var client = new System.Net.Http.HttpClient(handler))
+        {
+            foreach (var letter in "abcdef")
+            {
+                handler.Id = new string(letter, 40);
+                handler.Index = "<html>" + letter + "</html>";
+                GameDeployment.Sync(game, "", false, none, client).GetAwaiter().GetResult();
+                if (letter == 'a')
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(record));
+                    File.WriteAllText(record, "teacher");
+                    Directory.CreateDirectory(Path.Combine(folder, "notes"));
+                }
+                if (letter == 'b')
+                {
+                    // Eski bir sunucunun sürüm klasörüne yazdığı kayıt: bu sürüm silinmez.
+                    Directory.CreateDirectory(Path.Combine(folder, handler.Id, "data"));
+                    File.WriteAllText(Path.Combine(folder, handler.Id, "data", "saved.json"), "keep");
+                }
+                System.Threading.Thread.Sleep(30);
+            }
+            var left = string.Join(",", new DirectoryInfo(folder).GetDirectories().Select(d => d.Name.Substring(0, 1)).OrderBy(n => n, StringComparer.Ordinal));
+            Assert(left == "b,d,e,f,n", "Unexpected game versions after cleanup: " + left);
+            Assert(GameDeployment.Active(game) == handler.Id && File.ReadAllText(record) == "teacher", "Cleanup touched the active site or its records.");
+            Assert(Directory.GetFiles(Path.Combine(game, "cache")).Length == 4, "Cache keeps files that no release uses.");
+            Assert(Directory.GetFileSystemEntries(Path.Combine(game, "staging")).Length == 0, "Cleanup left files behind.");
+            // Sürüm adı geçersizse ya da etkin sürüm yoksa hiçbir şey silinmez.
+            GameDeployment.Clean(game, new string('0', 40), null);
+            Assert(new DirectoryInfo(folder).GetDirectories().Length == 5, "Cleanup ran without an active version.");
+        }
     }
 
     private static string GameDigest(byte[] payload)

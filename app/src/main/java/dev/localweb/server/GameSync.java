@@ -468,6 +468,7 @@ final class GameSync {
         if (id.equals(p.getString("release","")) && verified.isFile() && new File(destination,"index.html").isFile()
                 && activeIndex.isFile() && activeIndex.length()==selector.getBytes(StandardCharsets.UTF_8).length
                 && selector.equals(new String(Files.readAllBytes(activeIndex.toPath()),StandardCharsets.UTF_8))) {
+            clean(home,versions,id,null);
             status = "Güncel · " + id.substring(0,12);
             return;
         }
@@ -577,7 +578,15 @@ final class GameSync {
             Files.move(pending.toPath(),activeIndex.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
             p.edit().putString("release",id).apply();
         }
-        status="Eşitlendi · "+id.substring(0,12)+" · "+entries.size()+" dosya";
+        Set<String> used=new HashSet<>();
+        for(Entry entry:entries) used.add(entry.hash);
+        long freed=clean(home,versions,id,used);
+        status="Eşitlendi · "+id.substring(0,12)+" · "+entries.size()+" dosya"+(freed<1024*1024?"":" · "+freed/(1024*1024)+" MB eski dosya silindi");
+    }
+    /** Temizlik başarısız olsa da eşitleme geçerlidir; sonraki kontrolde yeniden denenir. */
+    private static long clean(File home,File versions,String id,Set<String> used) {
+        try { return GameCleanup.run(home,versions,id,used); }
+        catch(Exception e) { return 0; }
     }
     /** Depoda olmayan dosyaları indirir; aynı paketteki komşu dosyalar tek istekle gelir. İndirilen dosya sayısını döndürür. */
     private static int fetchMissing(Context c,String token,boolean auto,long epoch,List<Entry> entries,File cache) throws Exception {
