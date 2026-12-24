@@ -236,6 +236,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/channel-test"
           javac -d "$RUNNER_TEMP/channel-test" app/src/main/java/dev/localweb/server/AdvancedReleaseChannel.java app/src/test/java/dev/localweb/server/AdvancedReleaseChannelTest.java
           java -cp "$RUNNER_TEMP/channel-test" dev.localweb.server.AdvancedReleaseChannelTest
+          javac -d "$RUNNER_TEMP/channel-test" app/src/main/java/dev/localweb/server/GamePack.java app/src/test/java/dev/localweb/server/GamePackTest.java
+          java -cp "$RUNNER_TEMP/channel-test" dev.localweb.server.GamePackTest
       - run: bash tools/runtime.sh
       - name: Build the Legacy coexistence fixture
         run: |

@@ -39,8 +39,9 @@ final class GameSync {
     private static final long ANONYMOUS_INTERVAL = 5 * 60 * 1000L;
     private static volatile long lastAnonymous;
     private static final String ALIAS = "advanced-esl-github-sync-v1";
-    private static final long MAX_FILE = 512L * 1024 * 1024, MAX_TOTAL = 2L * 1024 * 1024 * 1024;
-    private static final int MAX_FILES = 800, MAX_MANIFEST = 2 * 1024 * 1024;
+    private static final long MAX_FILE = 512L * 1024 * 1024, MAX_TOTAL = 4L * 1024 * 1024 * 1024;
+    // MAX_ASSETS: bir GitHub sürümündeki dosya; MAX_FILES: paketlerin (şema 2) içindeki oyun dosyası.
+    private static final int MAX_ASSETS = 805, MAX_FILES = 20000, MAX_MANIFEST = 8 * 1024 * 1024;
     private static final Set<String> EXTENSIONS = new HashSet<>(Arrays.asList(
         "html","htm","js","mjs","css","json","wasm","png","jpg","jpeg","gif","webp","avif","svg","ico",
         "mp3","wav","ogg","oga","opus","m4a","aac","mp4","webm","glb","gltf","bin","ktx","ktx2","basis",
@@ -318,6 +319,10 @@ final class GameSync {
     }
 
     private static HttpURLConnection connect(String address, String token, boolean asset) throws Exception {
+        return connect(address, token, asset, null);
+    }
+    /** range: yalnız paketin bu aralığı istenir; sunucu yine de bütün dosyayı (200) gönderebilir. */
+    private static HttpURLConnection connect(String address, String token, boolean asset, GamePack.Run range) throws Exception {
         URL url = new URL(address);
         for (int i = 0; i < 6; i++) {
             if (!url.getProtocol().equals("https") || url.getUserInfo() != null || url.getPort() != -1)
@@ -335,6 +340,8 @@ final class GameSync {
             conn.setReadTimeout(20000);
             conn.setRequestProperty("User-Agent","Rust-Web-Server-Advanced");
             conn.setRequestProperty("Accept", asset ? "application/octet-stream" : "application/vnd.github+json");
+            if (asset) conn.setRequestProperty("Accept-Encoding", "identity");
+            if (range != null) conn.setRequestProperty("Range", "bytes=" + range.from + "-" + (range.to - 1));
             if (api) {
                 if (!token.isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + token);
                 conn.setRequestProperty("X-GitHub-Api-Version","2022-11-28");
@@ -342,6 +349,10 @@ final class GameSync {
             try {
                 int code = conn.getResponseCode();
                 if (code == HttpURLConnection.HTTP_OK) return conn;
+                if (range != null && code == HttpURLConnection.HTTP_PARTIAL) {
+                    if (GamePack.matches(conn.getHeaderField("Content-Range"), range)) return conn;
+                    throw new SyncError("Beklenmeyen paket aralığı.");
+                }
                 if (asset && (code == 301 || code == 302 || code == 303 || code == 307 || code == 308)) {
                     String location = conn.getHeaderField("Location");
                     if (location == null) throw new SyncError("İndirme yönlendirmesi eksik.");
@@ -371,7 +382,7 @@ final class GameSync {
         final String digest, publicUrl;
         Asset(JSONObject o, String tag) throws Exception {
             String name = o.getString("name");
-            publicUrl = name.matches("game-manifest\\.json|file-[0-9a-f]{64}") ? DOWNLOADS + tag + "/" + name : "";
+            publicUrl = name.matches("game-manifest\\.json|(file|pack)-[0-9a-f]{64}") ? DOWNLOADS + tag + "/" + name : "";
             id = whole(o, "id"); size = whole(o, "size");
             digest = o.isNull("digest") ? "" : o.optString("digest","");
             if (id <= 0 || size < 0 || (!digest.isEmpty() && !digest.matches("sha256:[0-9a-f]{64}")))
@@ -405,9 +416,9 @@ final class GameSync {
     }
     private static final class Entry {
         final String path, hash;
-        final long size;
+        final long size, offset;
         final Asset asset;
-        Entry(String path,long size,String hash,Asset asset) { this.path=path; this.size=size; this.hash=hash; this.asset=asset; }
+        Entry(String path,long size,String hash,Asset asset,long offset) { this.path=path; this.size=size; this.hash=hash; this.asset=asset; this.offset=offset; }
     }
     static boolean safePath(String path) {
         if (path.isEmpty() || path.length() > 240 || path.endsWith("/")) return false;
@@ -471,7 +482,7 @@ final class GameSync {
                     "/assets?per_page=100&page="+page,token,false,4*1024*1024), StandardCharsets.UTF_8));
             for(int i=0;i<metadata.length();i++){
                 JSONObject a=metadata.getJSONObject(i);
-                if(assets.size()>=MAX_FILES+5 || assets.put(a.getString("name"),new Asset(a,"game-deploy-"+id))!=null)
+                if(assets.size()>=MAX_ASSETS || assets.put(a.getString("name"),new Asset(a,"game-deploy-"+id))!=null)
                     throw new SyncError("Tekrarlanan veya fazla GitHub sürüm varlığı.");
             }
             if(metadata.length()<100) break;
@@ -482,7 +493,9 @@ final class GameSync {
         if(bytes.length!=ma.size || (!ma.digest.isEmpty() && !ma.digest.equals("sha256:"+hash(bytes))))
             throw new SyncError("Oyun manifesti doğrulanamadı.");
         JSONObject manifest=new JSONObject(new String(bytes,StandardCharsets.UTF_8));
-        if(whole(manifest,"schema")!=1 || !id.equals(manifest.getString("releaseId"))) throw new SyncError("Oyun manifesti sürümü uyuşmuyor.");
+        // Şema 1: her oyun dosyası ayrı sürüm varlığıdır. Şema 2: dosyalar pack-* paketlerinin içindedir (Ai-Games docs/GAME_DEPLOYMENT.md).
+        long schema=whole(manifest,"schema");
+        if((schema!=1 && schema!=2) || !id.equals(manifest.getString("releaseId"))) throw new SyncError("Oyun manifesti sürümü uyuşmuyor.");
         JSONArray files=manifest.getJSONArray("files");
         if(files.length()<1 || files.length()>MAX_FILES) throw new SyncError("Oyun dosyası sayısı geçersiz.");
         Set<String> names=new HashSet<>(), dirs=new HashSet<>();
@@ -507,12 +520,15 @@ final class GameSync {
                 if(prior!=null&&!prior.equals(prefix)) throw new SyncError("Klasör harfleri çakışıyor.");
                 dirs.add(key);
             }
-            String assetName="file-"+digest;
+            String assetName=f.getString("asset");
             Asset a=assets.get(assetName);
-            if(!assetName.equals(f.getString("asset")) || a==null || a.size!=size ||
-                    (!a.digest.isEmpty()&&!a.digest.equals("sha256:"+digest))) throw new SyncError("Manifest varlığı uyuşmuyor.");
+            long offset=schema==2?whole(f,"offset"):0;
+            String content=schema==2?assetName.replaceFirst("^pack-",""):digest;
+            if(!assetName.equals((schema==2?"pack-":"file-")+content) || !content.matches("[0-9a-f]{64}") || a==null
+                    || (schema==1 ? a.size!=size : offset<0||offset>a.size||size>a.size-offset)
+                    || (!a.digest.isEmpty()&&!a.digest.equals("sha256:"+content))) throw new SyncError("Manifest varlığı uyuşmuyor.");
             total+=size;
-            entries.add(new Entry(path,size,digest,a));
+            entries.add(new Entry(path,size,digest,a,offset));
             if(path.equals("index.html")) index=true;
         }
         if(!index) throw new SyncError("Oyun index.html içermiyor.");
@@ -522,23 +538,19 @@ final class GameSync {
             if(stage.exists()) RuntimeFiles.delete(stage);
             mkdir(stage);
             // Reuse individually verified blobs. A completed blob survives interruption.
-            int downloaded=0,reused=0;
+            int needed=fetchMissing(c,token,auto,epoch,entries,cache);
+            int copied=0;
             for(Entry entry:entries){
                 check(c,auto,epoch);
-                File blob=new File(cache,entry.hash);
-                if(!verify(blob,entry.size,entry.hash)){
-                    status="İndiriliyor: "+(downloaded+reused+1)+"/"+entries.size();
-                    download(c,token,auto,epoch,entry,blob);
-                    downloaded++;
-                }else reused++;
+                if(++copied%50==0) status="Hazırlanıyor: "+copied+"/"+entries.size();
                 File out=new File(stage,entry.path);
                 mkdir(out.getParentFile());
-                Files.copy(blob.toPath(),out.toPath());
+                Files.copy(new File(cache,entry.hash).toPath(),out.toPath());
                 if(!verify(out,entry.size,entry.hash)) throw new SyncError("Hazırlanan dosya doğrulanamadı.");
             }
             check(c,auto,epoch);
             Files.move(stage.toPath(),destination.toPath(),StandardCopyOption.ATOMIC_MOVE);
-            status="İndirilen: "+downloaded+" · yeniden kullanılan: "+reused;
+            status="İndirilen: "+needed+" · yeniden kullanılan: "+(entries.size()-needed);
         }else{
             for(Entry entry:entries) {
                 check(c,auto,epoch);
@@ -567,21 +579,37 @@ final class GameSync {
         }
         status="Eşitlendi · "+id.substring(0,12)+" · "+entries.size()+" dosya";
     }
-    private static void download(Context c,String token,boolean auto,long epoch,Entry e,File blob) throws Exception {
-        File temp=new File(blob.getParentFile(),e.hash+".part");
-        HttpURLConnection conn=connect(e.asset.url(token),token,true);
-        try{
-            try(InputStream in=conn.getInputStream();FileOutputStream out=new FileOutputStream(temp)){
-                byte[] buf=new byte[65536];int n;long written=0;
-                while((n=in.read(buf))!=-1){
-                    check(c,auto,epoch);
-                    if(n>e.size-written) throw new SyncError("İndirilen dosya fazla büyük.");
-                    out.write(buf,0,n);written+=n;
-                }
-                out.getFD().sync();
+    /** Depoda olmayan dosyaları indirir; aynı paketteki komşu dosyalar tek istekle gelir. İndirilen dosya sayısını döndürür. */
+    private static int fetchMissing(Context c,String token,boolean auto,long epoch,List<Entry> entries,File cache) throws Exception {
+        Map<Asset,Map<String,GamePack.Part>> missing=new LinkedHashMap<>();
+        Set<String> seen=new HashSet<>();
+        int count=0;
+        for(Entry e:entries){
+            check(c,auto,epoch);
+            if(!seen.add(e.hash)) continue;
+            File blob=new File(cache,e.hash);
+            if(verify(blob,e.size,e.hash)) continue;
+            if(e.size==0){
+                new FileOutputStream(blob).close();
+                if(!verify(blob,0,e.hash)) throw new SyncError("Boş dosya doğrulanamadı.");
+                continue;
             }
-            if(!verify(temp,e.size,e.hash)) throw new SyncError("İndirilen dosya doğrulanamadı.");
-            Files.move(temp.toPath(),blob.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
-        } finally { conn.disconnect(); temp.delete(); }
+            missing.computeIfAbsent(e.asset,k->new LinkedHashMap<>()).put(e.hash,new GamePack.Part(e.hash,e.offset,e.size));
+            count++;
+        }
+        int all=count;
+        int[] done={0};
+        for(Map.Entry<Asset,Map<String,GamePack.Part>> pack:missing.entrySet())
+            for(GamePack.Run run:GamePack.runs(pack.getValue().values())){
+                check(c,auto,epoch);
+                status="İndiriliyor: "+(done[0]+1)+"/"+all;
+                boolean whole=run.from==0 && run.to==pack.getKey().size;
+                HttpURLConnection conn=connect(pack.getKey().url(token),token,true,whole?null:run);
+                try(InputStream in=conn.getInputStream()){
+                    long start=conn.getResponseCode()==HttpURLConnection.HTTP_PARTIAL?run.from:0;
+                    GamePack.split(in,start,run,cache,()->check(c,auto,epoch),()->status="İndiriliyor: "+(++done[0])+"/"+all);
+                } finally { conn.disconnect(); }
+            }
+        return all;
     }
 }

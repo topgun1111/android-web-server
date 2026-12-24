@@ -194,10 +194,14 @@ internal static class GameDeployment
     // Depo herkese açık: token yoksa dosyalar API sınırına takılmayan bu adresten iner.
     private const string Downloads = "https://github.com/topgun1111/Ai-Games/releases/download/";
     private const string TagPrefix = "game-deploy-";
-    private const int MaxFiles = 800;
+    // Şema 1: her oyun dosyası ayrı sürüm varlığıdır (file-*). Şema 2: dosyalar pack-* paketlerinin içinde
+    // arka arkaya durur, manifest yerlerini söyler (Ai-Games docs/GAME_DEPLOYMENT.md).
+    private const int MaxFiles = 20000;
     private const long MaxFile = 512L * 1024 * 1024;
-    private const long MaxTotal = 2L * 1024 * 1024 * 1024;
-    private const int MaxJson = 4 * 1024 * 1024;
+    private const long MaxTotal = 4L * 1024 * 1024 * 1024;
+    private const int MaxJson = 8 * 1024 * 1024;
+    // İki eksik dosyanın arası bundan kısaysa yeni istek açmak yerine arası da okunup atılır.
+    private const long PackGap = 256 * 1024;
     private const string ManifestName = "game-manifest.json";
     private static readonly HashSet<string> Extensions = new HashSet<string>(
         ("html htm js mjs css json wasm png jpg jpeg gif webp avif svg ico mp3 wav ogg oga opus m4a aac mp4 webm glb gltf bin ktx ktx2 basis woff woff2 ttf otf txt php").Split(' '),
@@ -206,7 +210,7 @@ internal static class GameDeployment
     public sealed class Release { public long id { get; set; } public string tag_name { get; set; } public bool draft { get; set; } public bool prerelease { get; set; } public string published_at { get; set; } }
     public sealed class Asset { public long id { get; set; } public string name { get; set; } public long size { get; set; } public string digest { get; set; } }
     public sealed class Manifest { public int schema { get; set; } public string releaseId { get; set; } public Entry[] files { get; set; } }
-    public sealed class Entry { public string path { get; set; } public long size { get; set; } public string sha256 { get; set; } public string asset { get; set; } }
+    public sealed class Entry { public string path { get; set; } public long size { get; set; } public string sha256 { get; set; } public string asset { get; set; } public long offset { get; set; } }
     internal sealed class Result { public string Release; public int Downloaded; public bool Current; }
 
     private static bool IsHex(string value, int length)
@@ -242,7 +246,7 @@ internal static class GameDeployment
 
     internal static void ValidateManifest(Manifest manifest, string expected)
     {
-        if (manifest == null || manifest.schema != 1 || !IsHex(manifest.releaseId, 40) ||
+        if (manifest == null || (manifest.schema != 1 && manifest.schema != 2) || !IsHex(manifest.releaseId, 40) ||
             manifest.releaseId != expected || manifest.files == null || manifest.files.Length == 0 ||
             manifest.files.Length > MaxFiles) throw new InvalidDataException("Invalid game manifest");
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -250,7 +254,7 @@ internal static class GameDeployment
         long total = 0;
         foreach (var f in manifest.files)
         {
-            if (f == null || !IsHex(f.sha256, 64) || f.asset != "file-" + f.sha256 ||
+            if (f == null || !IsHex(f.sha256, 64) || !ValidAsset(manifest.schema, f) ||
                 f.size < 0 || f.size > MaxFile || !SafePath(f.path) || !paths.Add(f.path))
                 throw new InvalidDataException("Invalid game entry");
             total += f.size;
@@ -272,6 +276,13 @@ internal static class GameDeployment
                 slash = path.IndexOf('/', slash + 1);
             }
         }
+    }
+
+    private static bool ValidAsset(int schema, Entry file)
+    {
+        if (schema == 1) return file.asset == "file-" + file.sha256 && file.offset == 0;
+        return file.asset != null && file.asset.StartsWith("pack-", StringComparison.Ordinal) &&
+            IsHex(file.asset.Substring(5), 64) && file.offset >= 0;
     }
 
     private static bool SafePath(string path)
@@ -365,7 +376,7 @@ internal static class GameDeployment
     }
 
     private static async Task<HttpResponseMessage> Request(HttpClient client, Uri url, string token,
-        string accept, CancellationToken cancellation)
+        string accept, CancellationToken cancellation, RangeHeaderValue range = null)
     {
         bool allowToken = true;
         for (int hop = 0; hop <= 3; hop++)
@@ -378,6 +389,7 @@ internal static class GameDeployment
             using (var request = new HttpRequestMessage(HttpMethod.Get, url))
             {
                 request.Headers.Accept.ParseAdd(accept);
+                if (range != null) request.Headers.Range = range;
                 if (token.Length != 0 && allowToken && url.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase))
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                 var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation);
@@ -437,41 +449,83 @@ internal static class GameDeployment
     private static string AssetUrl(string id, Asset asset, string token)
     {
         if (token.Length != 0) return Api + "releases/assets/" + asset.id.ToString(CultureInfo.InvariantCulture);
-        if (!Regex.IsMatch(asset.name, @"\A(game-manifest\.json|file-[0-9a-f]{64})\z"))
+        if (!Regex.IsMatch(asset.name, @"\A(game-manifest\.json|(file|pack)-[0-9a-f]{64})\z"))
             throw new InvalidDataException("Unexpected release asset name");
         return Downloads + TagPrefix + id + "/" + asset.name;
     }
 
-    private static async Task Download(HttpClient client, string id, Asset asset, string path, Entry entry,
+    // Bir pakette art arda duran eksik dosyalar: tek istekle [From, To) aralığı alınır.
+    private sealed class Run
+    {
+        public long From, To;
+        public readonly List<Entry> Files = new List<Entry>();
+    }
+
+    private static List<Run> Runs(IEnumerable<Entry> missing)
+    {
+        var runs = new List<Run>();
+        Run last = null;
+        foreach (var file in missing.OrderBy(f => f.offset))
+        {
+            if (last != null && file.offset < last.To) throw new InvalidDataException("Overlapping pack entries");
+            if (last == null || file.offset - last.To > PackGap) runs.Add(last = new Run { From = file.offset });
+            last.Files.Add(file);
+            last.To = file.offset + file.size;
+        }
+        return runs;
+    }
+
+    // Akıştaki dosyaları ayırır. Doğrulanan dosya depoya girer; yarıda kesilirse öncekiler kalır.
+    private static async Task Download(HttpClient client, string id, Asset asset, Run run, string cache,
         string token, CancellationToken cancellation)
     {
-        var pending = path + "." + Guid.NewGuid().ToString("N") + ".pending";
-        try
+        var whole = run.From == 0 && run.To == asset.size;
+        using (var response = await Request(client, new Uri(AssetUrl(id, asset, token)), token, "application/octet-stream",
+            cancellation, whole ? null : new RangeHeaderValue(run.From, run.To - 1)))
+        using (var input = await response.Content.ReadAsStreamAsync())
         {
-            using (var response = await Request(client, new Uri(AssetUrl(id, asset, token)),
-                token, "application/octet-stream", cancellation))
-            using (var input = await response.Content.ReadAsStreamAsync())
-            using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            // Sunucu aralık yerine bütün paketi (200) gönderebilir; o zaman öndeki kısım okunup atılır.
+            var partial = response.StatusCode == System.Net.HttpStatusCode.PartialContent;
+            var sent = response.Content.Headers.ContentRange;
+            if (partial && (whole || sent == null || sent.From != run.From || sent.To != run.To - 1))
+                throw new InvalidDataException("Unexpected pack range");
+            if (!partial && response.Content.Headers.ContentLength.HasValue && response.Content.Headers.ContentLength.Value != asset.size)
+                throw new InvalidDataException("Asset length mismatch");
+            long position = partial ? run.From : 0;
+            var buffer = new byte[65536];
+            foreach (var file in run.Files)
             {
-                if (response.Content.Headers.ContentLength.HasValue && response.Content.Headers.ContentLength.Value != entry.size)
-                    throw new InvalidDataException("Asset length mismatch");
-                var buffer = new byte[65536];
-                long total = 0;
-                int count;
-                while ((count = await input.ReadAsync(buffer, 0, buffer.Length, cancellation)) != 0)
+                while (position < file.offset)
+                    position += await ReadSome(input, buffer, file.offset - position, cancellation);
+                var path = Path.Combine(cache, file.sha256);
+                var pending = path + "." + Guid.NewGuid().ToString("N") + ".pending";
+                try
                 {
-                    total += count;
-                    if (total > entry.size) throw new InvalidDataException("Asset size limit");
-                    await output.WriteAsync(buffer, 0, count, cancellation);
+                    using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        for (var left = file.size; left > 0; )
+                        {
+                            var count = await ReadSome(input, buffer, left, cancellation);
+                            await output.WriteAsync(buffer, 0, count, cancellation);
+                            left -= count;
+                            position += count;
+                        }
+                        output.Flush(true);
+                    }
+                    if (!Matches(pending, file, cancellation)) throw new InvalidDataException("Digest mismatch");
+                    if (File.Exists(path)) File.Replace(pending, path, null);
+                    else File.Move(pending, path);
                 }
-                if (total != entry.size) throw new InvalidDataException("Incomplete download");
-                output.Flush(true);
+                finally { if (File.Exists(pending)) File.Delete(pending); }
             }
-            if (!Matches(pending, entry, cancellation)) throw new InvalidDataException("Digest mismatch");
-            if (File.Exists(path)) File.Replace(pending, path, null);
-            else File.Move(pending, path);
         }
-        finally { if (File.Exists(pending)) File.Delete(pending); }
+    }
+
+    private static async Task<int> ReadSome(Stream input, byte[] buffer, long most, CancellationToken cancellation)
+    {
+        var count = await input.ReadAsync(buffer, 0, (int)Math.Min(buffer.Length, most), cancellation);
+        if (count == 0) throw new InvalidDataException("Incomplete download");
+        return count;
     }
 
     internal static async Task<Result> Sync(string baseDir, string token, bool force, CancellationToken cancellation)
@@ -528,9 +582,10 @@ internal static class GameDeployment
             foreach (var file in manifest.files)
             {
                 Asset asset;
-                if (!releaseAssets.TryGetValue(file.asset, out asset) || asset.size != file.size)
+                if (!releaseAssets.TryGetValue(file.asset, out asset) ||
+                    (manifest.schema == 1 ? asset.size != file.size : file.offset > asset.size || file.size > asset.size - file.offset))
                     throw new InvalidDataException("Missing or mismatched release file");
-                CheckAssetDigest(asset, file.sha256);
+                CheckAssetDigest(asset, file.asset.Substring(5));
             }
             CheckedDirectory(baseDir);
             var cache = CheckedDirectory(Path.Combine(baseDir, "cache"));
@@ -545,15 +600,27 @@ internal static class GameDeployment
                 var stage = CheckedDirectory(Path.Combine(work, Guid.NewGuid().ToString("N")));
                 try
                 {
+                    // Aynı içerik birkaç yolda olabilir; her içerik bir kez indirilir.
+                    var missing = new List<Entry>();
+                    foreach (var file in manifest.files.GroupBy(f => f.sha256).Select(g => g.First()))
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        var blob = Path.Combine(cache, file.sha256);
+                        if (Matches(blob, file, cancellation)) continue;
+                        if (file.size > 0) { missing.Add(file); continue; }
+                        File.WriteAllBytes(blob, new byte[0]);
+                        if (!Matches(blob, file, cancellation)) throw new InvalidDataException("Digest mismatch");
+                    }
+                    foreach (var pack in missing.GroupBy(f => f.asset))
+                        foreach (var run in Runs(pack))
+                        {
+                            await Download(client, id, releaseAssets[pack.Key], run, cache, token, cancellation);
+                            downloaded += run.Files.Count;
+                        }
                     foreach (var file in manifest.files)
                     {
                         cancellation.ThrowIfCancellationRequested();
                         var blob = Path.Combine(cache, file.sha256);
-                        if (!Matches(blob, file, cancellation))
-                        {
-                            await Download(client, id, releaseAssets[file.asset], blob, file, token, cancellation);
-                            downloaded++;
-                        }
                         var target = EntryPath(stage, file.path);
                         Directory.CreateDirectory(Path.GetDirectoryName(target));
                         File.Copy(blob, target, false);

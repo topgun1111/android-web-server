@@ -16,6 +16,7 @@ internal static class SiteArchiveSmoke
             VerifyFtpDialog(root);
             TestPartialRuntime(root);
             TestGameDeployment(root);
+            TestGamePacks(root);
             var incoming = Path.Combine(root, "incoming.zip");
             var malicious = Path.Combine(root, "invalid.zip");
             var backup = Path.Combine(root, "backup.zip");
@@ -163,6 +164,103 @@ internal static class SiteArchiveSmoke
             }
             throw new InvalidOperationException("Unexpected fixture request");
         }
+    }
+
+    // Paketli sürüm (şema 2): bütün dosyalar tek pakette; sunucu istenen aralığı ya da bütün paketi gönderir.
+    private sealed class MockPackTransport : System.Net.Http.HttpMessageHandler
+    {
+        internal string Id = new string('a', 40), Index = "<html>v1</html>", Asset;
+        internal bool IgnoreRange, Corrupt, WrongRange, Overlap;
+        internal int Requests;
+        internal long Sent;
+        internal readonly byte[] Large = new byte[900000];
+        internal MockPackTransport() { new Random(7).NextBytes(Large); }
+        private static System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage> Reply(byte[] body)
+        {
+            return System.Threading.Tasks.Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                { Content = new System.Net.Http.ByteArrayContent(body) });
+        }
+        protected override System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request, System.Threading.CancellationToken cancellation)
+        {
+            var utf8 = System.Text.Encoding.UTF8;
+            var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
+            var contents = new[] { utf8.GetBytes("console.log(1);"), Large, utf8.GetBytes(Index), utf8.GetBytes(Overlap ? "<?php //2" : "<?php") };
+            var names = new[] { "assets/shared.js", "games/a/big.webp", "index.html", "index.php" };
+            var pack = new MemoryStream();
+            var files = new System.Collections.Generic.List<GameDeployment.Entry>();
+            for (int i = 0; i < names.Length; i++)
+            {
+                files.Add(new GameDeployment.Entry { path = names[i], size = contents[i].Length, sha256 = GameDigest(contents[i]).Substring(7), offset = pack.Length });
+                pack.Write(contents[i], 0, contents[i].Length);
+            }
+            // Aynı içerik ikinci bir yolda: pakette bir kez durur.
+            files.Add(new GameDeployment.Entry { path = "games/a/copy.js", size = files[0].size, sha256 = files[0].sha256, offset = files[0].offset });
+            if (Overlap) files[3].offset -= 2;
+            var bytes = pack.ToArray();
+            Asset = "pack-" + GameDigest(bytes).Substring(7);
+            foreach (var file in files) file.asset = Asset;
+            var manifest = utf8.GetBytes(serializer.Serialize(new GameDeployment.Manifest { schema = 2, releaseId = Id, files = files.ToArray() }));
+            var path = request.RequestUri.AbsolutePath;
+            if (path.EndsWith("/releases"))
+                return Reply(utf8.GetBytes(serializer.Serialize(new[] { new GameDeployment.Release { id = 10, tag_name = "game-deploy-" + Id, published_at = "2026-12-25T12:00:00Z" } })));
+            if (path.EndsWith("/10/assets"))
+                return Reply(utf8.GetBytes(serializer.Serialize(new[] {
+                    new GameDeployment.Asset { id = 101, name = "game-manifest.json", size = manifest.Length, digest = GameDigest(manifest) },
+                    new GameDeployment.Asset { id = 102, name = Asset, size = bytes.Length, digest = GameDigest(bytes) } })));
+            if (path.EndsWith("/game-manifest.json")) return Reply(manifest);
+            Assert(path.EndsWith("/" + Asset), "Unexpected pack request.");
+            Requests++;
+            if (Corrupt) bytes[bytes.Length - 8] ^= 1;
+            var range = request.Headers.Range == null ? null : System.Linq.Enumerable.Single(request.Headers.Range.Ranges);
+            if (range == null || IgnoreRange) { Sent += bytes.Length; return Reply(bytes); }
+            int from = (int)range.From.Value, count = (int)(range.To.Value - range.From.Value + 1);
+            Sent += count;
+            var part = new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.PartialContent) { Content = new System.Net.Http.ByteArrayContent(bytes, from, count) };
+            part.Content.Headers.ContentRange = new System.Net.Http.Headers.ContentRangeHeaderValue(from + (WrongRange ? 1 : 0), from + count - 1 + (WrongRange ? 1 : 0), bytes.Length);
+            return System.Threading.Tasks.Task.FromResult(part);
+        }
+    }
+
+    private static void TestGamePacks(string root)
+    {
+        var none = System.Threading.CancellationToken.None;
+        foreach (var ignore in new[] { false, true })
+        {
+            var game = Path.Combine(root, "managed-packs-" + ignore);
+            using (var handler = new MockPackTransport { IgnoreRange = ignore })
+            using (var client = new System.Net.Http.HttpClient(handler))
+            {
+                var first = GameDeployment.Sync(game, "", false, none, client).GetAwaiter().GetResult();
+                var folder = Path.Combine(GameDeployment.SiteRoot(game), "game", "releases");
+                Assert(first.Downloaded == 4 && handler.Requests == 1 && GameDeployment.Active(game) == handler.Id &&
+                    File.ReadAllText(Path.Combine(folder, handler.Id, "games", "a", "copy.js")) == "console.log(1);" &&
+                    GameDigest(File.ReadAllBytes(Path.Combine(folder, handler.Id, "games", "a", "big.webp"))) == GameDigest(handler.Large),
+                    "First packed game release was not installed with one request.");
+                handler.Id = new string('b', 40);
+                handler.Index = "<html>second</html>";
+                handler.Sent = 0;
+                var second = GameDeployment.Sync(game, "", false, none, client).GetAwaiter().GetResult();
+                Assert(second.Downloaded == 1 && handler.Requests == 2 && (ignore || handler.Sent == handler.Index.Length) &&
+                    File.ReadAllText(Path.Combine(folder, handler.Id, "index.html")) == handler.Index,
+                    "Packed update did not fetch only the changed file.");
+                var good = handler.Id;
+                foreach (var fault in new[] { "corrupt", "range", "overlap" })
+                {
+                    if (ignore && fault == "range") continue;
+                    handler.Id = new string(fault[0] == 'r' ? 'e' : fault[0] == 'o' ? 'f' : 'c', 40);
+                    handler.Index = "<html>" + fault + "</html>";
+                    handler.Corrupt = fault == "corrupt";
+                    handler.WrongRange = fault == "range";
+                    handler.Overlap = fault == "overlap";
+                    bool rejected = false;
+                    try { GameDeployment.Sync(game, "", false, none, client).GetAwaiter().GetResult(); }
+                    catch (InvalidDataException) { rejected = true; }
+                    Assert(rejected && GameDeployment.Active(game) == good, "Faulty game pack was accepted: " + fault);
+                }
+            }
+        }
+        Console.WriteLine("Game packs: one-request install, changed file only, range fallback and faulty packs passed.");
     }
 
     private static string GameDigest(byte[] payload)
