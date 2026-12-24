@@ -1,7 +1,7 @@
 # Devir notu: Rust Server Advanced
 
 Yeni bir sohbet önce bu dosyayı okusun. Ayrıntılı yol haritası ve kanıt kaydı (ledger): `docs/RUST_SERVER_ADVANCED_AUDIT.md`. Depo kuralları: `AGENTS.md`.
-Son güncelleme: 2026-12-24, sürüm Advanced 0.2.19 (arka planda süren eşitleme; 0.2.18: kısa oyun klasörü adı).
+Son güncelleme: 2026-12-25, sürüm Advanced 0.2.20 (paketli oyun sürümleri; 0.2.19: arka planda süren eşitleme).
 
 ## 1. Proje nedir
 Telefondan (Android) ve Windows'tan küçük PHP sitelerini (Gölkent okul sitesi) yayınlayan sunucu. Rust motoru HTTP'yi karşılar, PHP işleri php-fpm (Android, PRoot içinde) ya da php-cgi (Windows) işçilerine gider. Site, Cloudflare tüneliyle `ufukvatan.com.tr` adresinden açılır; tek adres, 8080 portu (Stable ya da Advanced hangisi çalışıyorsa o). Advanced'ın kendi varsayılan portu 8090'dır, 8080 doluysa buna düşer.
@@ -53,6 +53,8 @@ Sıra: 1 → 2 → 3 → 6 → 4 → 5 → 7.
 - Anahtarsız eşitleme gerçek telefonda çalıştı (2026-12-22). Ana sayfa Ai-Games'teki `index.php` + `units.php` (sınıf/ünite); PR #5 birleştirildi. Kullanıcı kararı: ana sayfa şimdilik demo, üniteler sonra.
 - 0.2.19: Android'de ESL eşitleme, "GitHub'dan siteyi çek" ve FTP işleri `TransferService` (dataSync ön plan hizmeti) ile arka planda sürer. Eski sorun: `GameSync`, sunucu kapalıyken ekran kapanınca kendini iptal ediyordu; diğer ikisinin hiç koruması yoktu. Yeni ağ işi eklerken `TransferService.begin(...)` / `close()` kullanın. Otomatik kontrol yine yalnız uygulama ya da sunucu açıkken yapılır.
 - Kanıt: emülatörde `TransferProbe` (yalnız debug APK) 40 sn kesintisiz çalıştı ve iptal kuralı geçti. Kanıtlanmayan: gerçek telefon (Xiaomi pil kısıtı), arka planda uçtan uca GitHub indirmesi (CI'da GitHub istek sınırı doluydu), hizmetsiz donma (emülatörde 40 sn içinde görülmedi).
+- 0.2.20: paketli oyun sürümü (manifest şema 2): dosyalar birkaç `pack-*` içinde arka arkaya durur, uygulama yalnız eksik aralıkları ister (`GamePack.java`, `GameDeployment.cs` içinde `Run`). Şema 1 okunmaya devam eder. Ai-Games paketli yayına, sahibi 0.2.20'yi telefona ve PC'ye kurduğunu söyleyince geçer: Ai-Games `scripts/game-deployment.mjs` içinde `PACKED = true`.
+- AÇIK SORUN: eski oyun sürümleri ve indirilen dosyalar hiç silinmiyor; her yeni sürüm cihazda yaklaşık 256 MB daha yer kaplar. Sahibine soruldu; onaylarsa son birkaç sürüm dışındakileri silen temizlik yazılacak.
 - "GitHub'dan siteyi çek" ham kaynak kodu indirir; oyunlar için o değil, ESL eşitleme kullanılır. Kod 6 düzeltmesi gerçek telefonda henüz doğrulanmadı.
 
 ## 6. Nasıl çalışılır
