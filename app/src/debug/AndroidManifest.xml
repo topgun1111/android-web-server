@@ -1,0 +1,6 @@
+<!-- Yalnız deneme (debug) APK'sında bulunur; yayınlanan sürüme girmez. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name=".TransferProbe" android:exported="true"/>
+    </application>
+</manifest>

@@ -647,6 +647,38 @@ def transfer_foreground():
     return len(record) == 2 and "isForeground=true" in record[1]
 
 
+def background_probe(guarded):
+    """GitHub'dan bağımsız deneme (yalnız debug APK): sunucu kapalı, uygulama arka planda."""
+    path = "files/probe-guarded.txt" if guarded else "files/probe-plain.txt"
+    adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/{MAIN_ACTIVITY.rsplit('.', 1)[0]}.TransferProbe",
+        "--ez", "guarded", str(guarded).lower())
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    foreground = False
+    limit = time.monotonic() + 55
+    lines = []
+    while time.monotonic() < limit and "done" not in lines:
+        time.sleep(2)
+        foreground = transfer_foreground() or foreground
+        lines = adb("shell", "run-as", PACKAGE, "cat", path).split("\n")
+    ticks = [int(line.split()[1]) for line in lines if line.startswith("tick ")]
+    gap = max((b - a for a, b in zip(ticks, ticks[1:])), default=0)
+    print(f"Background probe guarded={guarded}: {len(ticks)} ticks, longest gap {gap} ms, "
+          f"finished={'done' in lines}, foreground service={foreground}")
+    return lines, gap, foreground
+
+
+probe_lines, probe_gap, probe_foreground = background_probe(True)
+assert "sync ok" in probe_lines, "Game sync is still cancelled when the activity pauses"
+assert "done" in probe_lines and probe_gap < 5000, "Transfer stalled while the app was in the background"
+assert probe_foreground, "Transfer service was not in the foreground"
+deadline = time.monotonic() + 15
+while transfer_foreground():
+    assert time.monotonic() < deadline, "Transfer service stayed on after the work finished"
+    time.sleep(.5)
+background_probe(False)  # Karşılaştırma: hizmetsiz davranış yalnız günlüğe yazılır.
+adb("shell", "am", "force-stop", PACKAGE)
+open_app(PACKAGE)
+
 tap("Site")
 scroll_to("ESL GitHub eşitleme")
 tap("ESL GitHub eşitleme")
