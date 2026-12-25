@@ -1,7 +1,7 @@
 # Devir notu: Rust Server Advanced
 
 Yeni bir sohbet önce bu dosyayı okusun. Ayrıntılı yol haritası ve kanıt kaydı (ledger): `docs/RUST_SERVER_ADVANCED_AUDIT.md`. Depo kuralları: `AGENTS.md`.
-Son güncelleme: 2026-12-25, sürüm Advanced 0.2.20 (paketli oyun sürümleri; 0.2.19: arka planda süren eşitleme).
+Son güncelleme: 2026-12-25, sürüm Advanced 0.2.21 (en yeni oyun yayınını bulma ve eski sürüm temizliği; 0.2.20: paketli oyun sürümleri; 0.2.19: arka planda süren eşitleme).
 
 ## 1. Proje nedir
 Telefondan (Android) ve Windows'tan küçük PHP sitelerini (Gölkent okul sitesi) yayınlayan sunucu. Rust motoru HTTP'yi karşılar, PHP işleri php-fpm (Android, PRoot içinde) ya da php-cgi (Windows) işçilerine gider. Site, Cloudflare tüneliyle `ufukvatan.com.tr` adresinden açılır; tek adres, 8080 portu (Stable ya da Advanced hangisi çalışıyorsa o). Advanced'ın kendi varsayılan portu 8090'dır, 8080 doluysa buna düşer.
@@ -54,8 +54,8 @@ Sıra: 1 → 2 → 3 → 6 → 4 → 5 → 7.
 - 0.2.19: Android'de ESL eşitleme, "GitHub'dan siteyi çek" ve FTP işleri `TransferService` (dataSync ön plan hizmeti) ile arka planda sürer. Eski sorun: `GameSync`, sunucu kapalıyken ekran kapanınca kendini iptal ediyordu; diğer ikisinin hiç koruması yoktu. Yeni ağ işi eklerken `TransferService.begin(...)` / `close()` kullanın. Otomatik kontrol yine yalnız uygulama ya da sunucu açıkken yapılır.
 - Kanıt: emülatörde `TransferProbe` (yalnız debug APK) 40 sn kesintisiz çalıştı ve iptal kuralı geçti. Kanıtlanmayan: gerçek telefon (Xiaomi pil kısıtı), arka planda uçtan uca GitHub indirmesi (CI'da GitHub istek sınırı doluydu), hizmetsiz donma (emülatörde 40 sn içinde görülmedi).
 - 0.2.20: paketli oyun sürümü (manifest şema 2): dosyalar birkaç `pack-*` içinde arka arkaya durur, uygulama yalnız eksik aralıkları ister (`GamePack.java`, `GameDeployment.cs` içinde `Run`). Şema 1 okunmaya devam eder. Ai-Games paketli yayına, sahibi 0.2.20'yi telefona ve PC'ye kurduğunu söyleyince geçer: Ai-Games `scripts/game-deployment.mjs` içinde `PACKED = true`.
-- 0.2.21 (kod hazır ve CI yeşil: f2b6beb, çalışma 51687297751; HENÜZ YAYINLANMADI): (1) eski oyun sürümlerini siler, etkin sürüm ve en yeni iki sürüm kalır (`GameCleanup.java`, `GameDeployment.Clean`); (2) en yeni yayını `/releases/latest` ile bulur. Eski yol ilk 5 yayına bakıyordu; GitHub aynı günün yayınlarını saate göre sıralamadığı için cihaz eski oyun sürümünde kalabiliyordu.
-- SIRA ÖNEMLİ: önce Ai-Games PR #38 birleşip işaretli (latest) bir oyun yayını çıkmalı, sonra 0.2.21 yayınlanmalı. Aksi hâlde GitHub'ın "latest" yanıtı eski bir yayındır (f3c85086, Clock Town) ve cihaz ona döner. Kontrol: `gh api repos/topgun1111/Ai-Games/releases/latest --jq .tag_name`.
+- 0.2.21: (1) eski oyun sürümlerini siler, etkin sürüm ve en yeni iki sürüm kalır (`GameCleanup.java`, `GameDeployment.Clean`); (2) en yeni yayını `/releases/latest` ile bulur. Eski yol ilk 5 yayına bakıyordu; GitHub aynı günün yayınlarını saate göre sıralamadığı için cihaz eski oyun sürümünde kalabiliyordu.
+- Ai-Games her yayını "latest" işaretler (ilk işaretli yayın a23c830, 25.12.2026). İşaret bozulursa cihaz eski oyun sürümüne dönebilir; kontrol: `gh api repos/topgun1111/Ai-Games/releases/latest --jq .tag_name`.
 - "GitHub'dan siteyi çek" ham kaynak kodu indirir; oyunlar için o değil, ESL eşitleme kullanılır. Kod 6 düzeltmesi gerçek telefonda henüz doğrulanmadı.
 
 ## 6. Nasıl çalışılır
