@@ -56,6 +56,10 @@ fn game_asset_type(path: &str, canonical_path: &str, ext: &str) -> Option<&'stat
     if !game(path) || !game(canonical_path) {
         return None;
     }
+    // robots.txt ve lisanslar: yalnız eşitlenen, herkese açık oyun sürümünde.
+    if ext == "txt" && canonical_path.starts_with("/game/releases/") {
+        return Some("text/plain; charset=utf-8");
+    }
     Some(match ext {
         "mjs" => "text/javascript",
         "glb" => "model/gltf-binary",
@@ -138,7 +142,7 @@ pub(crate) fn canonical_root(path: &Path) -> Option<PathBuf> {
     std::fs::metadata(&root).ok()?.is_dir().then_some(root)
 }
 
-fn resolve_under_root(
+pub(crate) fn resolve_under_root(
     path: &str,
     root: &Path,
     windows: bool,

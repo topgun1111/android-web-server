@@ -2,6 +2,7 @@
 //! ranges and bounded compression. Paths have already passed routes::resolve.
 use super::compression::{self, Encoding, COMPRESSION_SLOTS, MAX_COMPRESS_BYTES};
 use super::{http_date, text, FileBody, ResBody};
+use crate::release::Sharing;
 use bytes::Bytes;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
@@ -14,7 +15,14 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 const PRIVATE_REVALIDATE: HeaderValue = HeaderValue::from_static("private, no-cache");
 const PRIVATE_NO_STORE: HeaderValue = HeaderValue::from_static("private, no-store");
 
-fn cache_policy(content_type: &str) -> HeaderValue {
+fn cache_policy(content_type: &str, sharing: Sharing) -> HeaderValue {
+    // Eşitlenen oyun sürümü herkese açıktır; tarayıcı ve Cloudflare saklayabilir.
+    match sharing {
+        Sharing::Forever => return HeaderValue::from_static("public, max-age=31536000, immutable"),
+        Sharing::Hour => return HeaderValue::from_static("public, max-age=3600"),
+        Sharing::Revalidate => return HeaderValue::from_static("public, no-cache"),
+        Sharing::Private => {}
+    }
     // These are ordinary frontend assets, but still never stored by a shared cache.
     // HTML, PDFs, photos and videos can contain student/private records.
     match content_type {
@@ -232,10 +240,11 @@ fn representation_headers(
     validators: &Validators,
     encoding: Encoding,
     content_type: &'static str,
+    sharing: Sharing,
     vary: bool,
 ) {
     validators.add(headers, encoding);
-    headers.insert(header::CACHE_CONTROL, cache_policy(content_type));
+    headers.insert(header::CACHE_CONTROL, cache_policy(content_type, sharing));
     if vary {
         headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     }
@@ -255,6 +264,7 @@ fn unchanged(
     validators: &Validators,
     encoding: Encoding,
     content_type: &'static str,
+    sharing: Sharing,
     vary: bool,
 ) -> Response<ResBody> {
     let mut response = Response::new(ResBody::empty());
@@ -264,6 +274,7 @@ fn unchanged(
         validators,
         encoding,
         content_type,
+        sharing,
         vary,
     );
     // No Content-Length: a 304 has no response body.
@@ -274,6 +285,7 @@ pub(super) async fn static_response<B>(
     request: &Request<B>,
     path: &Path,
     content_type: &'static str,
+    sharing: Sharing,
 ) -> Response<ResBody> {
     if request.method() != Method::GET && request.method() != Method::HEAD {
         let mut response = text(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
@@ -310,7 +322,7 @@ pub(super) async fn static_response<B>(
         return text(StatusCode::NOT_ACCEPTABLE, "Not acceptable");
     };
     if validators.not_modified(headers, encoding) {
-        return unchanged(&validators, encoding, content_type, vary);
+        return unchanged(&validators, encoding, content_type, sharing, vary);
     }
 
     if range == ByteRange::Unsatisfiable {
@@ -371,7 +383,7 @@ pub(super) async fn static_response<B>(
             }
             encoding = Encoding::Identity;
             if validators.not_modified(headers, encoding) {
-                return unchanged(&validators, encoding, content_type, vary);
+                return unchanged(&validators, encoding, content_type, sharing, vary);
             }
             if file.seek(SeekFrom::Start(0)).await.is_err() {
                 return text(StatusCode::NOT_FOUND, "Not found");
@@ -426,7 +438,7 @@ pub(super) async fn static_response<B>(
     let mut response = Response::new(body);
     *response.status_mut() = status;
     let headers = response.headers_mut();
-    representation_headers(headers, &validators, encoding, content_type, vary);
+    representation_headers(headers, &validators, encoding, content_type, sharing, vary);
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
     if let Some(range) = content_range {
@@ -508,7 +520,13 @@ mod tests {
         assert!(!validators.not_modified(&headers, Encoding::Gzip));
         headers.remove(header::IF_NONE_MATCH);
         assert!(validators.not_modified(&headers, Encoding::Gzip));
-        let response = unchanged(&validators, Encoding::Gzip, "text/css", true);
+        let response = unchanged(
+            &validators,
+            Encoding::Gzip,
+            "text/css",
+            Sharing::Private,
+            true,
+        );
         assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
         assert_eq!(response.headers()[header::ETAG], "W/\"sample-gzip\"");
         assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
@@ -524,8 +542,14 @@ mod tests {
     #[test]
     fn private_policy_and_if_range() {
         let validators = validators();
-        assert_eq!(cache_policy("application/pdf"), "private, no-store");
-        assert_eq!(cache_policy("image/jpeg"), "private, no-store");
+        assert_eq!(
+            cache_policy("application/pdf", Sharing::Private),
+            "private, no-store"
+        );
+        assert_eq!(
+            cache_policy("image/jpeg", Sharing::Private),
+            "private, no-store"
+        );
         let mut headers = HeaderMap::new();
         headers.insert(
             header::IF_RANGE,
@@ -548,6 +572,7 @@ mod tests {
             &validators,
             Encoding::Identity,
             "text/css",
+            Sharing::Private,
             true,
         );
         assert!(!representation.contains_key(header::CONTENT_ENCODING));
@@ -577,7 +602,7 @@ mod tests {
             .header(header::ACCEPT_ENCODING, "gzip")
             .body(())
             .unwrap();
-        let compressed = static_response(&request, &file.0, "text/css").await;
+        let compressed = static_response(&request, &file.0, "text/css", Sharing::Private).await;
         assert_eq!(compressed.status(), StatusCode::OK);
         assert_eq!(compressed.headers()[header::CONTENT_ENCODING], "gzip");
         let etag = compressed.headers()[header::ETAG].clone();
@@ -589,7 +614,7 @@ mod tests {
             .header(header::IF_NONE_MATCH, etag)
             .body(())
             .unwrap();
-        let unchanged = static_response(&request, &file.0, "text/css").await;
+        let unchanged = static_response(&request, &file.0, "text/css", Sharing::Private).await;
         assert_eq!(unchanged.status(), StatusCode::NOT_MODIFIED);
         assert!(!unchanged.headers().contains_key(header::CONTENT_LENGTH));
         assert!(unchanged
@@ -605,7 +630,7 @@ mod tests {
             .header(header::RANGE, "bytes=5-9")
             .body(())
             .unwrap();
-        let partial = static_response(&request, &file.0, "text/css").await;
+        let partial = static_response(&request, &file.0, "text/css", Sharing::Private).await;
         assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(partial.headers()[header::CONTENT_LENGTH], "5");
         assert_eq!(
@@ -629,7 +654,7 @@ mod tests {
             .header(header::RANGE, "bytes=0-3")
             .body(())
             .unwrap();
-        let head = static_response(&request, &file.0, "text/css").await;
+        let head = static_response(&request, &file.0, "text/css", Sharing::Private).await;
         assert_eq!(head.status(), StatusCode::OK);
         assert_eq!(
             head.headers()[header::CONTENT_LENGTH],
@@ -647,7 +672,7 @@ mod tests {
             .header(header::RANGE, "bytes=999999-")
             .body(())
             .unwrap();
-        let invalid = static_response(&request, &file.0, "text/css").await;
+        let invalid = static_response(&request, &file.0, "text/css", Sharing::Private).await;
         assert_eq!(invalid.status(), StatusCode::RANGE_NOT_SATISFIABLE);
         assert_eq!(
             invalid.headers()[header::CONTENT_RANGE],

@@ -1362,3 +1362,57 @@ async fn game_asset_http_mime_and_ranges() {
     assert_eq!(req(s.addr, "GET", "/private.json").await.status, 404);
     s.shutdown().await.unwrap();
 }
+
+/// Eşitlenen oyun yayını: kısa adres, eski uzun adresten yönlendirme, PHP'ye verilen adres ve saklama.
+#[tokio::test]
+async fn synced_release_is_served_at_the_root() {
+    let mut s = Server::start("release", |_| {}).await;
+    let id = "0123456789abcdef0123456789abcdef01234567";
+    let site = s.dir.join("site");
+    let release = site.join("game/releases").join(id);
+    fs::create_dir_all(release.join("games/taxi")).unwrap();
+    fs::create_dir_all(release.join("assets")).unwrap();
+    for f in ["index.php", "index.html", "games/taxi/index.html"] {
+        fs::write(release.join(f), b"x").unwrap();
+    }
+    fs::write(release.join("assets/a-B1c2D3e4.js"), b"1").unwrap();
+    // Kökte index.php varken (okul portalı) hiçbir şey değişmez.
+    let selector = format!("<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0; url=game/releases/{id}/index.html\"><title>ESL Games</title></head><body><a href=\"game/releases/{id}/index.html\">ESL Games</a></body></html>");
+    fs::write(site.join("index.html"), selector).unwrap();
+    assert_eq!(req(s.addr, "GET", "/games/taxi/").await.status, 404);
+    fs::remove_file(site.join("index.php")).unwrap();
+
+    let home = req(s.addr, "GET", "/?sinif=2").await;
+    let body = home.text();
+    assert_eq!(home.status, 200);
+    assert!(body.contains("script=/index.php\n"), "{body}");
+    assert!(
+        body.contains(&format!("/game/releases/{id}/index.php\n")),
+        "{body}"
+    );
+    let game = req(s.addr, "GET", "/games/taxi/").await;
+    assert_eq!(
+        (game.status, game.header("cache-control")),
+        (200, Some("public, no-cache"))
+    );
+    assert_eq!(
+        req(s.addr, "GET", "/assets/a-B1c2D3e4.js")
+            .await
+            .header("cache-control"),
+        Some("public, max-age=31536000, immutable")
+    );
+    let old = req(
+        s.addr,
+        "GET",
+        &format!("/game/releases/{id}/games/taxi/?grade=2&unit=3"),
+    )
+    .await;
+    assert_eq!(
+        (old.status, old.header("location")),
+        (301, Some("/games/taxi/?grade=2&unit=3"))
+    );
+    // Sitenin kendi sayfaları ve kapalı klasörü.
+    assert_eq!(req(s.addr, "GET", "/save.php").await.status, 200);
+    assert_eq!(req(s.addr, "GET", "/data/x.json").await.status, 404);
+    s.shutdown().await.unwrap();
+}

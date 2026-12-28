@@ -5,6 +5,7 @@
 use crate::config::ServerConfig;
 use crate::logging::{AccessRecord, LogSink};
 use crate::php::{PhpBackend, PhpBody, PhpError, PhpRequest, PhpStreamResponse};
+use crate::release::{self, Resolved};
 use crate::routes::{self, Route};
 use crate::telemetry::{ActiveGuard, Kind, Telemetry};
 use bytes::{Bytes, BytesMut};
@@ -354,14 +355,24 @@ async fn handle(
     let path = request.uri().path().to_owned();
     // Yol çözümleme dosya sistemi çağrıları yapar (realpath/stat); Android'in paylaşılan
     // depolamasında (FUSE) yavaş olabilir. Ağ iş parçacığını bloklamaması için ayrı havuzda.
-    let mut route = if path == routes::CHECK_PATH {
-        Route::Check
+    let reading = matches!(*request.method(), Method::GET | Method::HEAD);
+    let resolved = if path == routes::CHECK_PATH {
+        Route::Check.into()
     } else {
         let (path, root, windows) = (path.clone(), state.root.clone(), config.windows_paths);
-        tokio::task::spawn_blocking(move || routes::resolve_canonical(&path, &root, windows))
+        tokio::task::spawn_blocking(move || release::resolve(&path, &root, windows, reading))
             .await
-            .unwrap_or(Route::NotFound)
+            .unwrap_or_else(|_| Route::NotFound.into())
     };
+    let Resolved {
+        mut route,
+        public_script,
+        redirect,
+        sharing,
+    } = resolved;
+    if let Some(short) = redirect {
+        return record_other(state, started, method, finish(moved(&request, short)));
+    }
     if route == Route::Check {
         // router.php tüm REQUEST_URI'yi karşılaştırır: yalnızca sorgusuz GET.
         if request.method() == Method::GET && request.uri().query().is_none() {
@@ -434,12 +445,12 @@ async fn handle(
     let route_ms = started.elapsed().as_millis();
     let response = match route {
         Route::Php { script_name, .. } => {
-            php_response(state, request, script_name, remote, local).await
+            php_response(state, request, script_name, public_script, remote, local).await
         }
         Route::Static {
             host_path,
             content_type,
-        } => static_files::static_response(&request, &host_path, content_type).await,
+        } => static_files::static_response(&request, &host_path, content_type, sharing).await,
         Route::NotFound | Route::Check | Route::DirectoryRedirect => unreachable!("handled above"),
     };
     let ms = started.elapsed().as_millis();
@@ -468,6 +479,26 @@ async fn handle(
             _active: active,
         },
     );
+    response
+}
+
+/// Eski uzun oyun adresinden kalıcı kısa adrese (sorgu korunur).
+fn moved(request: &Request<Incoming>, mut location: String) -> Response<ResBody> {
+    if let Some(query) = request.uri().query() {
+        // `index.php?sinif=2` ana adreste `/?sinif=2` olur; ikisi de aynı sayfadır.
+        location.push('?');
+        location.push_str(query);
+    }
+    let Ok(location) = HeaderValue::from_str(&location) else {
+        return text(StatusCode::NOT_FOUND, "Not found");
+    };
+    let mut response = Response::new(ResBody::empty());
+    *response.status_mut() = StatusCode::MOVED_PERMANENTLY;
+    response.headers_mut().insert(header::LOCATION, location);
+    // Eski bir uygulama sürümüne dönülürse tarayıcıda takılı kalmasın.
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 
@@ -562,6 +593,7 @@ async fn php_response(
     state: &State,
     request: Request<Incoming>,
     script_name: String,
+    public_script: Option<String>,
     remote: SocketAddr,
     local: SocketAddr,
 ) -> Response<ResBody> {
@@ -619,7 +651,7 @@ async fn php_response(
         method: parts.method.as_str().to_owned(),
         request_uri,
         query: parts.uri.query().unwrap_or("").to_owned(),
-        script_name,
+        script_name: public_script.unwrap_or(script_name),
         script_filename,
         document_root: php_root.clone(),
         headers,

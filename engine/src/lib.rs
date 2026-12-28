@@ -5,6 +5,7 @@ pub mod http;
 pub mod logging;
 pub mod observe;
 pub mod php;
+pub mod release;
 pub mod routes;
 pub mod scheduler;
 pub mod sites;
