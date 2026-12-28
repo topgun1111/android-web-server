@@ -192,7 +192,7 @@ internal sealed partial class ServerWindow : Form
             runnerState = null;
             degraded = false;
             server.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs line) {
-                if (line.Data == null || HandleStateLine(started, line.Data)) return;
+                if (line.Data == null || HandleStateLine(started, line.Data) || HandleBotLine(line.Data)) return;
                 lastLog = line.Data; // son hata satırı (çıkış kodu 1'de gösterilir)
                 var marker = line.Data.IndexOf("[AWS] ", StringComparison.Ordinal);
                 if (marker >= 0) Record(line.Data.Substring(marker + 6));

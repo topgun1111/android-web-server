@@ -162,6 +162,7 @@ pub(crate) async fn serve_tuned(
         php,
         tuning,
         per_ip: Mutex::new(HashMap::new()),
+        bots: crate::bots::Bots::default(),
     });
     let permits = Arc::new(Semaphore::new(state.config.limits.max_connections.max(1)));
     let (drain_tx, drain_rx) = watch::channel(false);
@@ -219,6 +220,7 @@ struct State {
     php: Arc<dyn PhpBackend>,
     tuning: Tuning,
     per_ip: Mutex<HashMap<IpAddr, usize>>,
+    bots: crate::bots::Bots,
     root: std::path::PathBuf,
     php_admission: Arc<Semaphore>,
     upload_budget: Arc<Semaphore>,
@@ -351,6 +353,9 @@ async fn handle(
             method,
             finish(text(StatusCode::URI_TOO_LONG, "URI too long")),
         );
+    }
+    if let Some(line) = state.bots.line(request.headers(), remote, started) {
+        eprintln!("{line}");
     }
     let path = request.uri().path().to_owned();
     // Yol çözümleme dosya sistemi çağrıları yapar (realpath/stat); Android'in paylaşılan

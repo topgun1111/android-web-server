@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod bots;
 pub mod config;
 pub mod database;
 pub mod http;

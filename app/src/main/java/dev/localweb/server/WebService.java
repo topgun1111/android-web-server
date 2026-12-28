@@ -462,6 +462,10 @@ public final class WebService extends Service {
                     continue;
                 }
                 if (cancelled) continue;
+                if (engine && line.startsWith(GoogleVisit.PREFIX)) {
+                    googleVisit(this, line);
+                    continue;
+                }
                 if (line.equals("AWS_RUST_RUNNER=started")) {
                     android.util.Log.i("LocalWebServer", "Rust PHP runner started");
                     continue;
@@ -505,6 +509,49 @@ public final class WebService extends Service {
         else if (engine && exitCode == 1) status = lastLine == null
                 ? "Sunucu başlatılamadı; Tanılama'ya bakın" : "Sunucu başlatılamadı: " + lastLine;
         return exitCode;
+    }
+
+    private static final java.util.concurrent.atomic.AtomicBoolean CHECKING_VISIT = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** Motorun Google botu satırı: adres doğrulanırsa her site için günde en çok bir bildirim. */
+    static void googleVisit(Context context, String line) {
+        GoogleVisit visit = GoogleVisit.parse(line);
+        // Sahte bot seli birden çok sorgu açmasın.
+        if (visit == null || !CHECKING_VISIT.compareAndSet(false, true)) return;
+        Context app = context.getApplicationContext();
+        Thread check = new Thread(() -> {
+            try {
+                if (!visit.verified()) return;
+                android.content.SharedPreferences saved = app.getSharedPreferences("googleVisit", MODE_PRIVATE);
+                String key = "alert:" + visit.site.toLowerCase(Locale.ROOT);
+                long now = System.currentTimeMillis(), last = saved.getLong(key, 0);
+                boolean known = last > 0 && last <= now && now - last < 24 * 60 * 60 * 1000L;
+                android.content.SharedPreferences.Editor edit = saved.edit().putLong("last", now)
+                        .putString("what", visit.site + " · " + visit.bot);
+                if (!known) edit.putLong(key, now);
+                edit.apply();
+                if (known) return;
+                Diagnostics.add("Google botu siteyi ziyaret etti: " + visit.site);
+                NotificationManager manager = app.getSystemService(NotificationManager.class);
+                manager.createNotificationChannel(new NotificationChannel("google", "Google botu ziyareti",
+                        NotificationManager.IMPORTANCE_DEFAULT));
+                manager.notify(3, new Notification.Builder(app, "google").setContentTitle("Google botu geldi")
+                        .setContentText(("-".equals(visit.site) ? "Siteniz" : visit.site) + " taranıyor")
+                        .setSmallIcon(android.R.drawable.ic_menu_search)
+                        .setContentIntent(PendingIntent.getActivity(app, 0, new Intent(app, MainActivity.class),
+                                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
+                        .setAutoCancel(true).build());
+            } finally { CHECKING_VISIT.set(false); }
+        }, "google-visit");
+        check.setDaemon(true);
+        check.start();
+    }
+
+    static String lastGoogleVisit(Context context) {
+        android.content.SharedPreferences saved = context.getSharedPreferences("googleVisit", MODE_PRIVATE);
+        long last = saved.getLong("last", 0);
+        return last == 0 ? "henüz görülmedi" : new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.US)
+                .format(new Date(last)) + " · " + saved.getString("what", "");
     }
 
     /** Çalıştırıcının AWS_STATE satırları (engine/src/status.rs). */

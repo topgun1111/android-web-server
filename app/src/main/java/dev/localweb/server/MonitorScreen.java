@@ -93,7 +93,7 @@ final class MonitorScreen {
         final File file = new File(stateDir(activity), "telemetry.json");
         worker.execute(() -> {
             String text;
-            try { text = describe(readSmall(file)); }
+            try { text = describe(readSmall(file)) + "\n\nSon Google botu: " + WebService.lastGoogleVisit(activity); }
             catch (IOException error) { text = "Veri yok: sunucu henüz başlatılmadı ya da izleme kapalı."; }
             catch (Exception error) { text = "Veri okunamadı."; }
             final String shown = text;

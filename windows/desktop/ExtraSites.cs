@@ -64,7 +64,7 @@ internal sealed class ExtraSites
             lock (gate) entry.Process = process;
             process.EnableRaisingEvents = true;
             process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs line) {
-                if (line.Data == null) return;
+                if (line.Data == null || line.Data.Contains("AWS_BOT=")) return; // Google uyarısı yalnız ana sitede
                 var marker = line.Data.IndexOf("AWS_STATE=", StringComparison.Ordinal);
                 lock (gate)
                 {

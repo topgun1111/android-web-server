@@ -793,6 +793,7 @@ async fn per_ip_cap_skips_loopback_and_limits_others() {
             ..Tuning::default()
         },
         per_ip: Mutex::new(HashMap::new()),
+        bots: crate::bots::Bots::default(),
         root: s.dir.clone(),
         php_admission: Arc::new(Semaphore::new(32)),
         upload_budget: Arc::new(Semaphore::new(128)),

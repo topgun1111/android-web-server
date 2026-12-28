@@ -6,6 +6,7 @@
 //!   AWS_STATE=DEGRADED <kısa neden, kullanıcı verisi içermez>
 //!   AWS_STATE=STOPPING
 //!   AWS_STATE=STOPPED
+//!   AWS_BOT=<ad> <ip> <site>   (Google botu iddiası; bkz. bots.rs, günlüklere yazılmaz)
 //! Android uyumluluğu için READY ile birlikte `AWS_RUST_HTTP=ready` yazılmaya devam eder.
 //!
 //! Çıkış kodları (motor modu):
