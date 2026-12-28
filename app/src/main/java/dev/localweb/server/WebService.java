@@ -511,47 +511,51 @@ public final class WebService extends Service {
         return exitCode;
     }
 
-    private static final java.util.concurrent.atomic.AtomicBoolean CHECKING_VISIT = new java.util.concurrent.atomic.AtomicBoolean();
+    static final String GOOGLE_EXTRA = "googleVisits";
+    /** Tek iş parçacığı ve sınırlı kuyruk: sahte bot seli ağı ve belleği doldurmasın. */
+    private static final java.util.concurrent.ThreadPoolExecutor VISITS = new java.util.concurrent.ThreadPoolExecutor(1, 1, 30,
+            java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(200),
+            new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
+    static { VISITS.allowCoreThreadTimeOut(true); }
+    /** Adres → denetim zamanı (gerçekse artı, sahteyse eksi). Yalnız VISITS kullanır. */
+    private static final Map<String, Long> VISIT_ADDRESSES = new HashMap<>();
 
-    /** Motorun Google botu satırı: adres doğrulanırsa her site için günde en çok bir bildirim. */
+    static File googleVisitFile(Context context) { return new File(MonitorScreen.stateDir(context), "google-visits.txt"); }
+
+    /** Motorun Google botu satırı: adres doğrulanırsa kaydedilir; site başına günde en çok bir bildirim çıkar. */
     static void googleVisit(Context context, String line) {
-        GoogleVisit visit = GoogleVisit.parse(line);
-        // Sahte bot seli birden çok sorgu açmasın.
-        if (visit == null || !CHECKING_VISIT.compareAndSet(false, true)) return;
+        GoogleVisit visit = GoogleVisit.parse(line, System.currentTimeMillis());
+        if (visit == null) return;
         Context app = context.getApplicationContext();
-        Thread check = new Thread(() -> {
+        VISITS.execute(() -> {
+            long now = android.os.SystemClock.elapsedRealtime() + 1;
+            Long known = VISIT_ADDRESSES.get(visit.ip);
+            if (known == null || now - Math.abs(known) > 60 * 60 * 1000L) {
+                known = visit.verified() ? now : -now;
+                if (VISIT_ADDRESSES.size() >= 256) VISIT_ADDRESSES.clear();
+                VISIT_ADDRESSES.put(visit.ip, known);
+            }
+            if (known < 0) return;
             try {
-                if (!visit.verified()) return;
-                android.content.SharedPreferences saved = app.getSharedPreferences("googleVisit", MODE_PRIVATE);
-                String key = "alert:" + visit.site.toLowerCase(Locale.ROOT);
-                long now = System.currentTimeMillis(), last = saved.getLong(key, 0);
-                boolean known = last > 0 && last <= now && now - last < 24 * 60 * 60 * 1000L;
-                android.content.SharedPreferences.Editor edit = saved.edit().putLong("last", now)
-                        .putString("what", visit.site + " · " + visit.bot);
-                if (!known) edit.putLong(key, now);
-                edit.apply();
-                if (known) return;
-                Diagnostics.add("Google botu siteyi ziyaret etti: " + visit.site);
-                NotificationManager manager = app.getSystemService(NotificationManager.class);
-                manager.createNotificationChannel(new NotificationChannel("google", "Google botu ziyareti",
-                        NotificationManager.IMPORTANCE_DEFAULT));
-                manager.notify(3, new Notification.Builder(app, "google").setContentTitle("Google botu geldi")
-                        .setContentText(("-".equals(visit.site) ? "Siteniz" : visit.site) + " taranıyor")
-                        .setSmallIcon(android.R.drawable.ic_menu_search)
-                        .setContentIntent(PendingIntent.getActivity(app, 0, new Intent(app, MainActivity.class),
-                                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
-                        .setAutoCancel(true).build());
-            } finally { CHECKING_VISIT.set(false); }
-        }, "google-visit");
-        check.setDaemon(true);
-        check.start();
-    }
-
-    static String lastGoogleVisit(Context context) {
-        android.content.SharedPreferences saved = context.getSharedPreferences("googleVisit", MODE_PRIVATE);
-        long last = saved.getLong("last", 0);
-        return last == 0 ? "henüz görülmedi" : new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.US)
-                .format(new Date(last)) + " · " + saved.getString("what", "");
+                if (!GoogleVisit.append(googleVisitFile(app), visit)) return;
+            } catch (IOException unsaved) {
+                Diagnostics.add("Google botu ziyareti kaydedilemedi");
+                return;
+            }
+            String site = "-".equals(visit.site) ? "Siteniz" : visit.site;
+            Diagnostics.add("Google botu siteyi ziyaret etti: " + site);
+            NotificationManager manager = app.getSystemService(NotificationManager.class);
+            manager.createNotificationChannel(new NotificationChannel("google", "Google botu ziyareti",
+                    NotificationManager.IMPORTANCE_DEFAULT));
+            Intent open = new Intent(app, MainActivity.class).putExtra(GOOGLE_EXTRA, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            manager.notify(3, new Notification.Builder(app, "google").setContentTitle("Google botu geldi")
+                    .setContentText(site + " taranıyor. Ayrıntılar için dokunun.")
+                    .setSmallIcon(android.R.drawable.ic_menu_search)
+                    .setContentIntent(PendingIntent.getActivity(app, 3, open,
+                            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
+                    .setAutoCancel(true).build());
+        });
     }
 
     /** Çalıştırıcının AWS_STATE satırları (engine/src/status.rs). */

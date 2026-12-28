@@ -18,7 +18,7 @@ internal static class SiteArchiveSmoke
             TestPartialRuntime(root);
             TestGameDeployment(root);
             TestGamePacks(root);
-            TestGoogleVisit();
+            TestGoogleVisit(root);
             var incoming = Path.Combine(root, "incoming.zip");
             var malicious = Path.Combine(root, "invalid.zip");
             var backup = Path.Combine(root, "backup.zip");
@@ -273,16 +273,24 @@ internal static class SiteArchiveSmoke
     }
 
     // Yeni sürümler geldikçe yalnız etkin sürüm ve en yeni iki sürüm kalmalı; kayıtlar ve başka klasörler durmalı.
-    private static void TestGoogleVisit()
+    private static void TestGoogleVisit(string root)
     {
-        var visit = GoogleVisit.Parse("AWS_BOT=Googlebot 66.249.66.1 example.com");
-        if (visit == null || visit.Site != "example.com" || GoogleVisit.Parse("AWS_BOT=Google-InspectionTool 2001:4860:4801::1 -") == null)
+        var visit = GoogleVisit.Parse("AWS_BOT=Googlebot 66.249.66.1 example.com 200 /games/taxi/");
+        if (visit == null || visit.Site != "example.com" || visit.Page != "/games/taxi/" || visit.Status != 200
+            || GoogleVisit.Parse("AWS_BOT=Google-InspectionTool 2001:4860:4801::1 - 404 /x") == null)
             throw new Exception("Google visit line was not read");
-        foreach (var bad in new[] { "AWS_BOT=Googlebot evil.example a", "AWS_BOT=Other 1.2.3.4 a", "AWS_BOT=Googlebot 1.2.3.4" })
+        foreach (var bad in new[] { "AWS_BOT=Googlebot evil.example a 200 /", "AWS_BOT=Other 1.2.3.4 a 200 /", "AWS_BOT=Googlebot 1.2.3.4 a 200", "AWS_BOT=Googlebot 1.2.3.4 a 200 /a b" })
             if (GoogleVisit.Parse(bad) != null) throw new Exception("Invalid visit accepted: " + bad);
         if (!GoogleVisit.GoogleName("crawl-66-249-66-1.googlebot.com") || GoogleVisit.GoogleName("googlebot.com.evil.example")
             || GoogleVisit.GoogleName("evilgooglebot.com")) throw new Exception("Google host names are not checked");
-        if (GoogleVisit.Parse("AWS_BOT=Googlebot 127.0.0.1 a").Verified()) throw new Exception("A fake Google bot was accepted");
+        if (GoogleVisit.Parse("AWS_BOT=Googlebot 127.0.0.1 a 200 /").Verified()) throw new Exception("A fake Google bot was accepted");
+        var file = Path.Combine(root, "visits", "google-visits.txt");
+        for (var i = 0; i < GoogleVisit.Keep + 5; i++) GoogleVisit.Append(file, visit);
+        var saved = GoogleVisit.Read(file);
+        if (saved.Count != GoogleVisit.Keep || saved[0].Page != visit.Page || File.ReadAllText(file).Contains("66.249"))
+            throw new Exception("Google visits were not saved safely");
+        if (!GoogleVisit.Describe(saved, DateTime.UtcNow).Contains("example.com")) throw new Exception("Visit summary is wrong");
+        using (var window = new GoogleVisitWindow(file, null)) window.Reload();
         // DNS'e bağlı olduğu için yalnız bilgi verir; testi düşürmez.
         Console.WriteLine("Google visit: real address confirmed: " + visit.Verified());
     }

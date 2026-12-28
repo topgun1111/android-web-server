@@ -308,7 +308,27 @@ async fn serve_connection(
     }
 }
 
+/// İsteği işler; Google botu olduğunu söyleyenleri sonuçla birlikte uygulamaya bildirir.
 async fn handle(
+    state: &State,
+    request: Request<Incoming>,
+    remote: SocketAddr,
+    local: SocketAddr,
+) -> Response<ResBody> {
+    let bot = state.bots.claim(
+        request.headers(),
+        request.uri().path(),
+        remote,
+        Instant::now(),
+    );
+    let response = respond(state, request, remote, local).await;
+    if let Some((visit, path)) = bot {
+        eprintln!("{visit} {} {path}", response.status().as_u16());
+    }
+    response
+}
+
+async fn respond(
     state: &State,
     request: Request<Incoming>,
     remote: SocketAddr,
@@ -353,9 +373,6 @@ async fn handle(
             method,
             finish(text(StatusCode::URI_TOO_LONG, "URI too long")),
         );
-    }
-    if let Some(line) = state.bots.line(request.headers(), remote, started) {
-        eprintln!("{line}");
     }
     let path = request.uri().path().to_owned();
     // Yol çözümleme dosya sistemi çağrıları yapar (realpath/stat); Android'in paylaşılan

@@ -169,6 +169,7 @@ public final class MainActivity extends Activity {
         }));
         add(pages[0], "Tanılama", view -> showDiagnostics());
         add(pages[0], "İzleme", view -> { if (monitor == null) monitor = new MonitorScreen(this); monitor.open(); });
+        add(pages[0], "Google botu", view -> MonitorScreen.showGoogleVisits(this));
         add(pages[0], "Veritabanı", view -> { if (databases == null) databases = new DatabaseScreen(this); databases.open(); });
         add(pages[0], "Siteler", view -> { if (sites == null) sites = new SitesScreen(this); sites.open(); });
         add(pages[0], "Yedekleme", view -> { if (backupScreen == null) backupScreen = new BackupScreen(this); backupScreen.open(); });
@@ -259,12 +260,14 @@ public final class MainActivity extends Activity {
         setContentView(layout);
         selectTab(saved == null ? 0 : saved.getInt("tab", 0));
         if (saved == null) startFromNotification(getIntent());
+        if (saved == null && getIntent().getBooleanExtra(WebService.GOOGLE_EXTRA, false)) MonitorScreen.showGoogleVisits(this);
         if (WebService.active) requestServerNotificationPermissionOnce();
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         startFromNotification(intent);
+        if (intent.getBooleanExtra(WebService.GOOGLE_EXTRA, false)) MonitorScreen.showGoogleVisits(this);
     }
 
     private void startFromNotification(Intent intent) {

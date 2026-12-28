@@ -89,11 +89,22 @@ final class MonitorScreen {
         handler.post(poll);
     }
 
+    /** Google botu penceresi: son ziyaret ve bakılan sayfalar. */
+    static void showGoogleVisits(MainActivity activity) {
+        new Thread(() -> {
+            String text = GoogleVisit.describe(GoogleVisit.read(WebService.googleVisitFile(activity)), System.currentTimeMillis());
+            activity.runOnUiThread(() -> {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                new AlertDialog.Builder(activity).setTitle("Google botu").setMessage(text).setPositiveButton("Kapat", null).show();
+            });
+        }, "google-visits").start();
+    }
+
     private void refresh() {
         final File file = new File(stateDir(activity), "telemetry.json");
         worker.execute(() -> {
             String text;
-            try { text = describe(readSmall(file)) + "\n\nSon Google botu: " + WebService.lastGoogleVisit(activity); }
+            try { text = describe(readSmall(file)); }
             catch (IOException error) { text = "Veri yok: sunucu henüz başlatılmadı ya da izleme kapalı."; }
             catch (Exception error) { text = "Veri okunamadı."; }
             final String shown = text;

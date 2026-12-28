@@ -91,7 +91,6 @@ internal sealed partial class ServerWindow
         text.AppendLine("Gövde (sıkıştırma sonrası, motorun teslim ettiği): " + MonitorBytes(MonitorLong(stats, "body_bytes_handed")));
         if (MonitorLong(stats, "dropped_samples") > 0) text.AppendLine("Atlanan ölçüm: " + MonitorLong(stats, "dropped_samples"));
         var logs = root.ContainsKey("logs") ? root["logs"] as Dictionary<string, object> : null;
-        text.AppendLine("Son Google botu: " + LastGoogleVisit());
         if (logs == null) text.AppendLine("Günlük: kapalı");
         else if (logs.ContainsKey("degraded") && logs["degraded"] is bool && (bool)logs["degraded"])
             text.AppendLine("Günlük: YAZILAMIYOR (disk dolu ya da klasör erişilemiyor), hata sayısı " + MonitorLong(logs, "write_errors"));
