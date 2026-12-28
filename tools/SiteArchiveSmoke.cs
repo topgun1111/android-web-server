@@ -290,7 +290,17 @@ internal static class SiteArchiveSmoke
         if (saved.Count != GoogleVisit.Keep || saved[0].Page != visit.Page || File.ReadAllText(file).Contains("66.249"))
             throw new Exception("Google visits were not saved safely");
         if (!GoogleVisit.Describe(saved, DateTime.UtcNow).Contains("example.com")) throw new Exception("Visit summary is wrong");
-        using (var window = new GoogleVisitWindow(file, null)) window.Reload();
+        // Ayrı iş parçacığında: pencere, bu iş parçacığının sonraki eşzamansız testlerini kilitlerdi.
+        Exception failure = null;
+        var thread = new System.Threading.Thread(delegate()
+        {
+            try { using (var window = new GoogleVisitWindow(file, null)) window.Reload(); }
+            catch (Exception error) { failure = error; }
+        });
+        thread.IsBackground = true;
+        thread.SetApartmentState(System.Threading.ApartmentState.STA);
+        thread.Start();
+        if (!thread.Join(30000) || failure != null) throw new Exception("Google visit window did not open", failure);
         // DNS'e bağlı olduğu için yalnız bilgi verir; testi düşürmez.
         Console.WriteLine("Google visit: real address confirmed: " + visit.Verified());
     }
